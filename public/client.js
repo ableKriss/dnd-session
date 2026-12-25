@@ -1285,6 +1285,25 @@ $('#saveClose').addEventListener('click', () => closeModalAnimated($('#saveModal
 $('#saveModal').addEventListener('click', (e) => {
   if (e.target.id === 'saveModal') closeModalAnimated($('#saveModal'));
 });
+$('#exportSave').addEventListener('click', () => {
+  if (!isHost()) return;
+  socket.emit('host:exportSave', {}, (res) => {
+    if (!res.ok) {
+      $('#saveError').textContent = res.error || 'Не удалось экспортировать сохранение';
+      return;
+    }
+    const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dnd-session-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    $('#saveError').textContent = '';
+  });
+});
 $('#importSave').addEventListener('click', async () => {
   if (!isHost()) return;
   const file = $('#saveFileInput').files[0];

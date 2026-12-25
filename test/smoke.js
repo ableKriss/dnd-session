@@ -440,6 +440,12 @@ async function waitState(socket, pred, timeout = 3000) {
   await waitState(B2, (s) => s.players.B.lore === 'Обновлено ДМ');
   console.log('✓ Хост загружает сохранение из файла');
 
+  const noExport = await emit(B2, 'host:exportSave', {});
+  assert(!noExport.ok, 'не-хост не может экспортировать сохранение');
+  const exportRes = await emit(A, 'host:exportSave', {});
+  assert(exportRes.ok && exportRes.data.players.B.lore === 'Обновлено ДМ', 'хост экспортировал полное сохранение');
+  console.log('✓ Хост скачивает сохранение в файл');
+
   // Отключение → offline
   B2.disconnect();
   B.disconnect();

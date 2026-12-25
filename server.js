@@ -687,6 +687,14 @@ io.on('connection', (socket) => {
     cb && cb({ ok: true });
   });
 
+  // Хост может экспортировать полное состояние сессии в JSON-файл
+  socket.on('host:exportSave', (data, cb) => {
+    if (socket.data.playerId !== state.hostId) {
+      return cb && cb({ ok: false, error: 'Только хост может экспортировать сохранение' });
+    }
+    cb && cb({ ok: true, data: state });
+  });
+
   // Хост может загрузить сохранение сессии из JSON-файла — это заменит текущее состояние
   socket.on('host:importSave', (data, cb) => {
     if (socket.data.playerId !== state.hostId) {
