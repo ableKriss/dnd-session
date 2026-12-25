@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const { Server } = require('socket.io');
 const MapGen = require('./public/mapgen.js');
+const { Pool } = require('pg');
 
 const PORT = process.env.PORT || 3000;
 const SAVE_FILE = process.env.SAVE_FILE || path.join(__dirname, 'data', 'session.json');
@@ -209,11 +210,51 @@ function loadState() {
 
 let state = loadState();
 
-// Сохранение сессии в файл с задержкой (debounce), чтобы не дергать диск на каждое событие
+// Supabase Postgres — бесплатное постоянное хранилище для данных игры.
+// Если DATABASE_URL не задана, работа как раньше: через локальный JSON-файл.
+const DATABASE_URL = process.env.DATABASE_URL || '';
+let dbPool = null;
+
+async function initDb() {
+  if (!DATABASE_URL) return;
+  dbPool = new Pool({
+    connectionString: DATABASE_URL,
+    ssl: DATABASE_URL.includes('supabase.com') ? { rejectUnauthorized: false } : undefined,
+  });
+  await dbPool.query(`CREATE TABLE IF NOT EXISTS session_state (
+    id INTEGER PRIMARY KEY,
+    data JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`);
+  const res = await dbPool.query('SELECT data FROM session_state WHERE id = 1');
+  if (res.rows.length) {
+    state = Object.assign(defaultState(), res.rows[0].data);
+    for (const p of Object.values(state.players)) normalizePlayer(p);
+    console.log('Сессия загружена из Supabase');
+  } else {
+    await saveStateToDb();
+    console.log('Supabase подключена, начальное состояние сохранено в БД');
+  }
+}
+
+async function saveStateToDb() {
+  if (!dbPool) return;
+  await dbPool.query(
+    `INSERT INTO session_state (id, data, updated_at) VALUES (1, $1::jsonb, NOW())
+     ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+    [JSON.stringify(state)]
+  );
+}
+
+// Сохранение сессии с задержкой (debounce): в Supabase, если настроена, иначе в локальный файл
 let saveTimer = null;
 function saveState() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
+    if (dbPool) {
+      saveStateToDb().catch((e) => console.error('Не удалось сохранить сессию в Supabase:', e.message));
+      return;
+    }
     try {
       fs.mkdirSync(path.dirname(SAVE_FILE), { recursive: true });
       fs.writeFileSync(SAVE_FILE, JSON.stringify(state, null, 2));
@@ -659,6 +700,14 @@ io.on('connection', (socket) => {
   });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`D&D сервер запущен: http://localhost:${PORT}`);
-});
+(async () => {
+  try {
+    await initDb();
+  } catch (e) {
+    console.error('Не удалось подключиться к Supabase, используется локальный файл:', e.message);
+    dbPool = null;
+  }
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`D&D сервер запущен: http://localhost:${PORT}`);
+  });
+})();
