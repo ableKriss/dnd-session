@@ -28,6 +28,7 @@
       <nav class="header-nav">
         <button id="openEventLog" class="secondary">📖 Лог событий</button>
         <button id="openNotes" class="secondary">📝 Заметки</button>
+        <button id="openSaveModal" class="secondary" hidden>💾 Сохранение</button>
       </nav>
       <div id="meChip" title="Мой профиль"></div>
       <div id="connStatus"><span class="dot off"></span><span id="connText">offline</span></div>
@@ -170,6 +171,17 @@
       <h2>📝 Личные заметки</h2>
       <textarea id="notesText" rows="12" placeholder="Твои личные заметки…"></textarea>
       <button id="saveNotes">Сохранить</button>
+    </div>
+  </div>
+
+  <div id="saveModal" class="modal" hidden>
+    <div class="modal-card save-card">
+      <button class="modal-close" id="saveClose">×</button>
+      <h2>💾 Сохранение сессии</h2>
+      <p class="empty">Загрузите JSON-файл сохранения. Доступно только хосту; текущая сессия будет заменена.</p>
+      <input type="file" id="saveFileInput" accept=".json,application/json" />
+      <div id="saveError" class="error"></div>
+      <button id="importSave">Загрузить сохранение</button>
     </div>
   </div>
 

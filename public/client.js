@@ -177,6 +177,7 @@ function renderMe() {
     ? `${avatarHtml(p)}<span>${esc(p.name)}</span>`
     : '<span>Нет профиля</span>';
   $('#meChip').onclick = () => p && openModal(myId);
+  $('#openSaveModal').hidden = !isHost();
 }
 
 function playerCardHtml(p, dmCard) {
@@ -1270,6 +1271,44 @@ $('#saveNotes').addEventListener('click', () => {
       alert(res.error || 'Ошибка сохранения');
     }
   });
+});
+
+/* ---------- Загрузка сохранения хостом ---------- */
+
+$('#openSaveModal').addEventListener('click', () => {
+  if (!isHost()) return;
+  $('#saveFileInput').value = '';
+  $('#saveError').textContent = '';
+  openModalAnimated($('#saveModal'));
+});
+$('#saveClose').addEventListener('click', () => closeModalAnimated($('#saveModal')));
+$('#saveModal').addEventListener('click', (e) => {
+  if (e.target.id === 'saveModal') closeModalAnimated($('#saveModal'));
+});
+$('#importSave').addEventListener('click', async () => {
+  if (!isHost()) return;
+  const file = $('#saveFileInput').files[0];
+  if (!file) {
+    $('#saveError').textContent = 'Выберите JSON-файл сохранения';
+    return;
+  }
+  if (file.size > 9 * 1024 * 1024) {
+    $('#saveError').textContent = 'Файл слишком большой (максимум 9 МБ)';
+    return;
+  }
+  try {
+    const data = JSON.parse(await file.text());
+    socket.emit('host:importSave', { data }, (res) => {
+      if (res.ok) {
+        $('#saveError').textContent = '';
+        closeModalAnimated($('#saveModal'));
+      } else {
+        $('#saveError').textContent = res.error || 'Не удалось загрузить сохранение';
+      }
+    });
+  } catch {
+    $('#saveError').textContent = 'Файл не является корректным JSON';
+  }
 });
 
 /* ---------- Конструктор дайсов ---------- */

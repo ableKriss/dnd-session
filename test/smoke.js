@@ -431,6 +431,15 @@ async function waitState(socket, pred, timeout = 3000) {
   assert(rejoin.state.players.B.stats.strength.value === '16' && rejoin.state.players.B.lore === 'Обновлено ДМ', 'данные персонажа на месте');
   console.log('✓ Хост удаляет игрока, а при перезаходе он автоматически восстанавливается');
 
+  // Загрузка сохранения из файла: только хост, состояние синхронизируется
+  const noImport = await emit(B2, 'host:importSave', { data: {} });
+  assert(!noImport.ok, 'не-хост не может загружать сохранение');
+  await waitState(A, (s) => s.players.B.removed === false);
+  const importRes = await emit(A, 'host:importSave', { data: A.latest });
+  assert(importRes.ok, 'хост загрузил сохранение из файла');
+  await waitState(B2, (s) => s.players.B.lore === 'Обновлено ДМ');
+  console.log('✓ Хост загружает сохранение из файла');
+
   // Отключение → offline
   B2.disconnect();
   B.disconnect();

@@ -171,38 +171,42 @@ function sanitizeMapMarkers(list) {
     }));
 }
 
+function sanitizeState(loaded) {
+  loaded = Object.assign(defaultState(), loaded);
+  for (const p of Object.values(loaded.players)) normalizePlayer(p);
+  loaded.budget = sanitizeBudget(loaded.budget);
+  loaded.eventLog = typeof loaded.eventLog === 'string' ? loaded.eventLog : '';
+  const rawQuests = loaded.quests && typeof loaded.quests === 'object' ? loaded.quests : {};
+  const personal = {};
+  if (rawQuests.personal && typeof rawQuests.personal === 'object') {
+    for (const [pid, list] of Object.entries(rawQuests.personal)) {
+      if (loaded.players[pid]) personal[pid] = sanitizeQuests(list);
+    }
+  }
+  loaded.quests = { common: sanitizeQuests(rawQuests.common), personal };
+  const rawShop = loaded.shop && typeof loaded.shop === 'object' ? loaded.shop : {};
+  loaded.shop = { open: Boolean(rawShop.open), items: sanitizeShopItems(rawShop.items) };
+  const rawMap = loaded.map && typeof loaded.map === 'object' ? loaded.map : {};
+  loaded.map = {
+    seed: Number.isFinite(Number(rawMap.seed)) && rawMap.seed !== null ? Number(rawMap.seed) : null,
+    open: Boolean(rawMap.open),
+    visited: typeof rawMap.visited === 'string' ? rawMap.visited : null,
+    view: sanitizeMapView(rawMap.view),
+    locations: sanitizeMapLocations(rawMap.locations),
+    markers: sanitizeMapMarkers(rawMap.markers),
+  };
+  // Миграция: раньше локации по умолчанию были закрыты — открываем их,
+  // чтобы игроки видели обозначения (ДМ может скрыть нужные вручную)
+  if (loaded.map.seed && loaded.map.locations.length && loaded.map.locations.every((l) => !l.open)) {
+    loaded.map.locations.forEach((l) => { l.open = true; });
+  }
+  if (loaded.map.visited && !loaded.map.locations.some((l) => l.id === loaded.map.visited)) loaded.map.visited = null;
+  return loaded;
+}
+
 function loadState() {
   try {
-    const loaded = Object.assign(defaultState(), JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8')));
-    for (const p of Object.values(loaded.players)) normalizePlayer(p);
-    loaded.budget = sanitizeBudget(loaded.budget);
-    loaded.eventLog = typeof loaded.eventLog === 'string' ? loaded.eventLog : '';
-    const rawQuests = loaded.quests && typeof loaded.quests === 'object' ? loaded.quests : {};
-    const personal = {};
-    if (rawQuests.personal && typeof rawQuests.personal === 'object') {
-      for (const [pid, list] of Object.entries(rawQuests.personal)) {
-        if (loaded.players[pid]) personal[pid] = sanitizeQuests(list);
-      }
-    }
-    loaded.quests = { common: sanitizeQuests(rawQuests.common), personal };
-    const rawShop = loaded.shop && typeof loaded.shop === 'object' ? loaded.shop : {};
-    loaded.shop = { open: Boolean(rawShop.open), items: sanitizeShopItems(rawShop.items) };
-    const rawMap = loaded.map && typeof loaded.map === 'object' ? loaded.map : {};
-    loaded.map = {
-      seed: Number.isFinite(Number(rawMap.seed)) && rawMap.seed !== null ? Number(rawMap.seed) : null,
-      open: Boolean(rawMap.open),
-      visited: typeof rawMap.visited === 'string' ? rawMap.visited : null,
-      view: sanitizeMapView(rawMap.view),
-      locations: sanitizeMapLocations(rawMap.locations),
-      markers: sanitizeMapMarkers(rawMap.markers),
-    };
-    // Миграция: раньше локации по умолчанию были закрыты — открываем их,
-    // чтобы игроки видели обозначения (ДМ может скрыть нужные вручную)
-    if (loaded.map.seed && loaded.map.locations.length && loaded.map.locations.every((l) => !l.open)) {
-      loaded.map.locations.forEach((l) => { l.open = true; });
-    }
-    if (loaded.map.visited && !loaded.map.locations.some((l) => l.id === loaded.map.visited)) loaded.map.visited = null;
-    return loaded;
+    return sanitizeState(JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8')));
   } catch {
     return defaultState();
   }
@@ -681,6 +685,25 @@ io.on('connection', (socket) => {
     }
     broadcast();
     cb && cb({ ok: true });
+  });
+
+  // Хост может загрузить сохранение сессии из JSON-файла — это заменит текущее состояние
+  socket.on('host:importSave', (data, cb) => {
+    if (socket.data.playerId !== state.hostId) {
+      return cb && cb({ ok: false, error: 'Только хост может загружать сохранение' });
+    }
+    try {
+      const raw = data && data.data;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return cb && cb({ ok: false, error: 'Некорректный файл сохранения' });
+      }
+      state = sanitizeState(raw);
+      saveState();
+      broadcast();
+      cb && cb({ ok: true });
+    } catch {
+      cb && cb({ ok: false, error: 'Некорректный файл сохранения' });
+    }
   });
 
   socket.on('disconnect', () => {

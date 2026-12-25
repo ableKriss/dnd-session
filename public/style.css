@@ -497,6 +497,7 @@ button.btn-close:hover { background: #ef4444; }
 #settlementTitle { margin: 0; }
 
 /* --- Маркеры на карте --- */
+.save-card { width: 420px; }
 .marker-card { width: 320px; }
 .marker-label { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: #9a92b8; }
 .marker-colors { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
