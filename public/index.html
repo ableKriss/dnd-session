@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>D&amp;D — помощник сессии</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+  <div id="joinScreen" class="join-screen" hidden>
+    <form id="joinForm" class="join-card">
+      <h1>⚔️ D&amp;D Сессия</h1>
+      <p>Войдите, чтобы подключиться к сессии</p>
+      <label>Ваше имя
+        <input id="joinName" maxlength="40" required placeholder="Например, Атрей" />
+      </label>
+      <label>Персонаж (необязательно)
+        <input id="joinCharacter" maxlength="40" placeholder="Например, Элронд" />
+      </label>
+      <button type="submit">Войти</button>
+    </form>
+  </div>
+
+  <div id="app" hidden>
+    <header>
+      <h1>⚔️ D&amp;D Сессия</h1>
+      <nav class="header-nav">
+        <button id="openEventLog" class="secondary">📖 Лог событий</button>
+        <button id="openNotes" class="secondary">📝 Заметки</button>
+      </nav>
+      <div id="meChip" title="Мой профиль"></div>
+      <div id="connStatus"><span class="dot off"></span><span id="connText">offline</span></div>
+    </header>
+    <main>
+      <section>
+        <h2>Игроки <span id="playersCount"></span></h2>
+        <div id="dmSlot" class="dm-slot"></div>
+        <div id="players" class="players"></div>
+      </section>
+      <div class="dice-column">
+        <section class="panel">
+          <h2>🪙 Общий бюджет</h2>
+          <div id="budgetList" class="savings-list"></div>
+          <div id="budgetActions" class="savings-actions" hidden>
+            <button id="addBudget">+ Добавить валюту</button>
+            <button id="saveBudget">Сохранить</button>
+          </div>
+          <div id="budgetError" class="error"></div>
+        </section>
+        <section class="panel">
+          <h2>🎲 Выбор кубиков</h2>
+          <form id="diceForm">
+            <input id="diceInput" placeholder="d20, 2d6+3…" autocomplete="off" />
+            <button type="submit">＋ Добавить</button>
+          </form>
+          <div id="quickDice" class="quick-dice"></div>
+          <div id="diceError" class="error"></div>
+        </section>
+        <section class="panel">
+          <h2>🎲 Выбранные кубики</h2>
+          <div id="diceTray" class="dice-tray"></div>
+          <div class="dice-actions">
+            <button id="rollBtn">🎲 Бросить</button>
+            <button id="clearTray" class="secondary">Очистить</button>
+          </div>
+          <div id="rollError" class="error"></div>
+          <ul id="diceLog" class="dice-log"></ul>
+        </section>
+      </div>
+      <div class="dice-column">
+        <section class="panel">
+          <h2>📜 Квесты</h2>
+          <h3>Общие для команды</h3>
+          <div id="questsCommon" class="quests-list"></div>
+          <div id="questsCommonActions" class="quests-actions" hidden>
+            <button id="addQuestCommon">+ Добавить</button>
+          </div>
+          <h3>Личные</h3>
+          <select id="questsPlayer" hidden></select>
+          <div id="questsPersonal" class="quests-list"></div>
+          <div id="questsPersonalActions" class="quests-actions" hidden>
+            <button id="addQuestPersonal">+ Добавить</button>
+          </div>
+          <div id="saveQuestsRow" class="quests-actions" hidden>
+            <button id="saveQuests">Сохранить квесты</button>
+          </div>
+          <div id="questsError" class="error"></div>
+        </section>
+        <section class="panel" id="shopPanel">
+          <h2>🏪 Магазин</h2>
+          <div id="shopList" class="shop-list"></div>
+          <div id="shopActions" class="shop-actions" hidden>
+            <button id="addShopItem">+ Добавить товар</button>
+            <button id="saveShop">Сохранить товары</button>
+          </div>
+          <div class="shop-actions">
+            <button id="toggleShop" class="secondary" hidden>Открыть магазин</button>
+          </div>
+          <div id="shopError" class="error"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="minimap" class="minimap" hidden>
+    <canvas id="minimapCanvas" width="440" height="275"></canvas>
+    <div class="minimap-label">🗺️ Карта мира</div>
+  </div>
+
+  <div id="mapModal" class="modal" hidden>
+    <div class="map-full">
+      <button class="modal-close" id="mapClose">×</button>
+      <div class="map-toolbar">
+        <button id="mapGenerate">🎲 Сгенерировать карту</button>
+        <button id="mapZoomIn" class="secondary" title="Приблизить">＋</button>
+        <button id="mapZoomOut" class="secondary" title="Отдалить">－</button>
+        <button id="mapAddMarker" class="secondary" hidden>📍 Маркер</button>
+        <span id="mapHint" class="empty"></span>
+      </div>
+      <div id="mapStage" class="map-stage">
+        <canvas id="mapCanvas"></canvas>
+        <div id="mapEditor" class="map-editor" hidden></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="settlementModal" class="modal" hidden>
+    <div class="map-full">
+      <button class="modal-close" id="settlementClose">×</button>
+      <div class="map-toolbar">
+        <h2 id="settlementTitle"></h2>
+      </div>
+      <div id="settlementStage" class="map-stage">
+        <canvas id="settlementCanvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card" id="modalCard"></div>
+  </div>
+
+  <div id="eventLogModal" class="modal" hidden>
+    <div class="modal-card modal-card-log">
+      <button class="modal-close" id="eventLogClose">×</button>
+      <h2>📖 Лог событий</h2>
+      <p id="eventLogHint" class="empty"></p>
+      <textarea id="eventLogText" rows="18" placeholder="Запишите, что произошло в сессии…"></textarea>
+      <button id="saveEventLog">Сохранить</button>
+    </div>
+  </div>
+
+  <div id="inventoryModal" class="modal" hidden>
+    <div class="modal-card">
+      <button class="modal-close" id="inventoryClose">×</button>
+      <h2 id="inventoryTitle">🎒 Инвентарь</h2>
+      <div id="inventoryList" class="shop-list"></div>
+      <div id="inventoryActions" class="shop-actions" hidden>
+        <button id="addInventoryItem">+ Добавить</button>
+        <button id="saveInventory">Сохранить</button>
+      </div>
+      <div id="inventoryError" class="error"></div>
+    </div>
+  </div>
+
+  <div id="notesModal" class="modal" hidden>
+    <div class="modal-card">
+      <button class="modal-close" id="notesClose">×</button>
+      <h2>📝 Личные заметки</h2>
+      <textarea id="notesText" rows="12" placeholder="Твои личные заметки…"></textarea>
+      <button id="saveNotes">Сохранить</button>
+    </div>
+  </div>
+
+  <div id="markerModal" class="modal" hidden>
+    <div class="modal-card marker-card">
+      <button class="modal-close" id="markerClose">×</button>
+      <h2>📍 Новый маркер</h2>
+      <label class="marker-label">Наименование
+        <input id="markerLabel" maxlength="60" placeholder="Например, Пещера дракона" />
+      </label>
+      <div id="markerColors" class="marker-colors"></div>
+      <div id="markerCoords" class="empty"></div>
+      <button id="markerSave">Поставить маркер</button>
+    </div>
+  </div>
+
+  <script src="mapgen.js"></script>
+  <script src="client.js"></script>
+</body>
+</html>

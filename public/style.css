@@ -1,0 +1,597 @@
+* { box-sizing: border-box; }
+
+/* Атрибут hidden должен побеждать display:flex у .join-screen и .modal */
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  background: #14121f;
+  color: #e8e4f0;
+}
+
+h1 { font-size: 1.4rem; margin: 0; }
+h2 { font-size: 1.1rem; margin: 0 0 12px; }
+h3 { font-size: 1rem; margin: 0 0 10px; color: #c9b8ff; }
+
+button {
+  background: #6d4aff;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 8px 14px;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+button:hover { background: #7d5cff; }
+
+input, textarea {
+  background: #1c1830;
+  border: 1px solid #3a3355;
+  border-radius: 6px;
+  color: #e8e4f0;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+  width: 100%;
+}
+input:focus, textarea:focus { outline: 1px solid #6d4aff; }
+
+/* --- Экран входа --- */
+.join-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.join-card {
+  background: #211d33;
+  padding: 32px;
+  border-radius: 12px;
+  width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 1px solid #3a3355;
+}
+.join-card p { margin: 0; color: #9a92b8; }
+.join-card label { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: #9a92b8; }
+
+/* --- Шапка --- */
+header {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 14px 24px;
+  background: #1c1830;
+  border-bottom: 1px solid #3a3355;
+}
+#meChip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  margin-left: auto;
+}
+#connStatus { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: #9a92b8; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.dot.on { background: #4ade80; }
+.dot.off { background: #f87171; }
+
+/* --- Layout: игроки | кубики | история --- */
+main {
+  display: grid;
+  grid-template-columns: 1fr 320px 320px;
+  gap: 24px;
+  padding: 24px;
+  max-width: 1500px;
+  margin: 0 auto;
+  align-items: start;
+}
+.dice-column { display: flex; flex-direction: column; gap: 20px; }
+.panel {
+  background: #211d33;
+  border: 1px solid #3a3355;
+  border-radius: 12px;
+  padding: 16px;
+}
+
+/* --- Карточки игроков: слева статы, справа аватар и информация --- */
+.players {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 14px;
+}
+.card {
+  background: #211d33;
+  border: 1px solid #3a3355;
+  border-radius: 12px;
+  padding: 14px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: row;
+  gap: 14px;
+  transition: border-color 0.15s;
+}
+.card:hover { border-color: #6d4aff; }
+.card.offline { opacity: 0.55; }
+.card-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 118px;
+  padding-right: 12px;
+  border-right: 1px solid #3a3355;
+  font-size: 0.78rem;
+}
+.card-stat { display: flex; align-items: center; gap: 6px; }
+.cs-name { color: #9a92b8; flex: 1; white-space: nowrap; }
+.cs-value { color: #e8e4f0; }
+.cs-mod { color: #fbbf24; font-style: normal; }
+.card-main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  flex: 1;
+}
+.pname { font-weight: 600; }
+.char { color: #9a92b8; font-weight: 400; }
+
+.avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: #3a3355;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: #c9b8ff;
+  flex-shrink: 0;
+}
+.avatar.big { width: 72px; height: 72px; font-size: 2rem; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+
+.badges { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.badge {
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #3a3355;
+}
+.badge.dm { background: #4a3516; color: #fbbf24; }
+.badge.host { background: #16324a; color: #7dd3fc; }
+.badge.off { background: #3a2530; color: #f87171; }
+
+.debuffs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.debuff {
+  background: #4a1d2a;
+  color: #fda4af;
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.debuff-x {
+  background: none;
+  color: #fda4af;
+  padding: 0 2px;
+  font-size: 0.9rem;
+  border-radius: 4px;
+}
+.debuff-x:hover { background: #6b2434; }
+
+.last-roll { font-size: 0.85rem; color: #9a92b8; }
+.last-roll b { color: #fbbf24; font-size: 1rem; }
+
+/* Кнопка пересчёта броска и результат применения */
+.apply-btn {
+  background: #4a3516;
+  color: #fbbf24;
+  padding: 1px 7px;
+  font-size: 0.75rem;
+  border-radius: 6px;
+}
+.apply-btn:hover { background: #6b4d1c; }
+.applied-ok { color: #4ade80; font-size: 0.75rem; white-space: nowrap; }
+
+/* --- Дайсы --- */
+#diceForm { display: flex; gap: 8px; }
+.quick-dice { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.quick-dice button { padding: 4px 10px; font-size: 0.8rem; background: #3a3355; }
+.quick-dice button:hover { background: #4a4270; }
+.error { color: #f87171; font-size: 0.85rem; margin-top: 8px; min-height: 1em; }
+
+.dice-log { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 100px; overflow-y: auto; }
+.dice-log li { font-size: 0.85rem; background: #1c1830; padding: 6px 10px; border-radius: 6px; }
+.log-name { color: #c9b8ff; margin-right: 6px; }
+.log-expr { color: #9a92b8; margin-right: 6px; }
+.log-rolls { color: #9a92b8; }
+.dice-log b { color: #fbbf24; }
+.empty { color: #6a6288; font-size: 0.85rem; }
+
+.dice-tray { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.tray-die {
+  background: #3a3355;
+  border-radius: 10px;
+  padding: 3px 4px 3px 10px;
+  font-size: 0.85rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tray-x { background: none; color: #9a92b8; padding: 0 4px; font-size: 0.9rem; }
+.tray-x:hover { background: #4a4270; color: #fff; }
+/* Лоток кубиков: добавление выдвигает снизу вверх, удаление — вниз */
+#diceTray { overflow: hidden; }
+.tray-die.tray-enter { animation: trayEnter 0.25s ease; }
+@keyframes trayEnter {
+  from { transform: translateY(120%); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.tray-die.tray-leave { animation: trayLeave 0.2s ease forwards; }
+@keyframes trayLeave {
+  to { transform: translateY(120%); opacity: 0; }
+}
+.dice-actions { display: flex; gap: 8px; margin-top: 12px; }
+button.secondary { background: #3a3355; }
+button.secondary:hover { background: #4a4270; }
+.log-group { margin-right: 10px; white-space: nowrap; }
+
+/* --- Модальное окно --- */
+.modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+}
+.modal-card {
+  background: #211d33;
+  border: 1px solid #3a3355;
+  border-radius: 12px;
+  padding: 24px;
+  width: 520px;
+  max-width: 92vw;
+  max-height: 90vh;
+  overflow-y: auto;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.modal-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  background: none;
+  font-size: 1.4rem;
+  color: #9a92b8;
+  padding: 0 8px;
+}
+.modal-close:hover { background: none; color: #fff; }
+.modal-head { display: flex; gap: 16px; align-items: center; }
+.modal-head h2 { margin: 0 0 6px; }
+.modal-debuffs { justify-content: flex-start; }
+.modal-section { border-top: 1px solid #3a3355; padding-top: 16px; }
+.profile-edit { display: flex; flex-direction: column; gap: 10px; }
+.profile-edit label { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: #9a92b8; }
+
+.stat-row { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
+.stat-row .stat-k { flex: 1; }
+.stat-row .stat-v { flex: 2; }
+.stat-row .stat-del { background: #4a1d2a; padding: 6px 10px; }
+.stat-row .stat-del:hover { background: #6b2434; }
+.stat-k, .stat-v { font-size: 0.9rem; }
+div.stat-row > span.stat-k { flex: 1; color: #9a92b8; }
+div.stat-row > span.stat-v { flex: 2; }
+
+.lore-label { display: flex; flex-direction: column; gap: 6px; font-size: 0.8rem; color: #9a92b8; margin: 12px 0; }
+textarea { resize: vertical; font-family: inherit; }
+.debuff-add { display: flex; gap: 8px; }
+.dm-panel input { flex: 1; }
+
+/* --- Стандартные статы персонажа --- */
+.std-stats { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
+.std-stat-row {
+  display: grid;
+  grid-template-columns: 110px 70px 1fr;
+  gap: 8px;
+  align-items: center;
+}
+.std-stat-row.editable { grid-template-columns: 110px 70px 70px 1fr; }
+.std-name { color: #c9b8ff; }
+.std-value { font-weight: 600; }
+.std-mod { color: #9a92b8; font-size: 0.85rem; }
+.std-stat-row input { padding: 6px 8px; }
+.std-mod-hint { color: #6a6288; font-size: 0.8rem; }
+.stats-actions { display: flex; gap: 8px; margin-top: 10px; }
+.lore-text { white-space: pre-wrap; color: #c9c2dd; margin: 0; }
+#saveLore { margin-top: 10px; }
+
+/* --- Сбережения в валюте --- */
+select {
+  background: #1c1830;
+  border: 1px solid #3a3355;
+  border-radius: 6px;
+  color: #e8e4f0;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+  width: 100%;
+}
+#savingsPlayer { margin-bottom: 10px; }
+.savings-list { display: flex; flex-direction: column; gap: 6px; }
+.savings-row { display: flex; gap: 6px; align-items: center; }
+.savings-row .sav-name { flex: 1; }
+.savings-row .sav-amount { width: 80px; }
+.savings-row.readonly { justify-content: space-between; background: #1c1830; padding: 6px 10px; border-radius: 6px; }
+.savings-row.readonly .sav-name { color: #c9b8ff; }
+.savings-row.readonly .sav-amount { color: #fbbf24; width: auto; }
+.sav-del { background: #4a1d2a; padding: 6px 10px; }
+.sav-del:hover { background: #6b2434; }
+.savings-actions { display: flex; gap: 8px; margin-top: 10px; }
+
+/* --- Панель хоста --- */
+button.danger { background: #4a1d2a; }
+button.danger:hover { background: #6b2434; }
+.host-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* --- Карточка ДМ сверху по центру --- */
+.dm-slot { display: flex; justify-content: center; margin-bottom: 16px; }
+.dm-slot:empty { display: none; }
+.dm-slot .card { width: 380px; max-width: 100%; }
+/* Приглушённый золотистый бордюр, сочетающийся с тёмной темой */
+.card-dm { border-color: #6f5a1c; }
+.card-dm:hover { border-color: #a3853a; }
+
+/* --- Верхнее меню --- */
+.header-nav { display: flex; gap: 8px; }
+.header-nav button { padding: 6px 12px; font-size: 0.85rem; }
+
+/* --- Квесты --- */
+.quests-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.quest-row { display: flex; gap: 6px; align-items: center; }
+.quest-row .quest-text { flex: 1; }
+.quest-row.readonly { background: #1c1830; padding: 6px 10px; border-radius: 6px; font-size: 0.85rem; }
+.quest-del { background: #4a1d2a; padding: 4px 8px; }
+.quest-del:hover { background: #6b2434; }
+.quests-actions { display: flex; gap: 8px; margin: 8px 0 12px; }
+#questsPlayer { margin-bottom: 10px; }
+#eventLogText, #notesText { margin: 10px 0; }
+#saveEventLog, #saveNotes { align-self: flex-start; }
+/* Окно лога событий больше остальных в 1.5 раза (520px → 780px) */
+.modal-card-log { width: 780px; }
+
+@media (max-width: 1200px) {
+  main { grid-template-columns: 1fr 320px; }
+}
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; }
+}
+
+/* Мигание последнего броска в истории и карточки игрока, который бросил */
+@keyframes blinkGreen {
+  0%, 100% { background-color: #1c1830; }
+  50% { background-color: rgba(34, 197, 94, 0.35); }
+}
+.dice-log li.blink { animation: blinkGreen 0.45s ease-in-out 1; }
+
+@keyframes cardBlinkGreen {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+  50% { box-shadow: 0 0 0 2px #22c55e; }
+}
+.card.card-blink { animation: cardBlinkGreen 0.45s ease-in-out 1; }
+.dice-log li.blink-once { animation: blinkGreen 0.45s ease-in-out 1; }
+.card.card-blink-once { animation: cardBlinkGreen 0.45s ease-in-out 1; }
+
+/* --- Магазин --- */
+.shop-list { display: flex; flex-direction: column; gap: 8px; }
+.shop-row { background: #1c1830; border: 1px solid #3a3355; border-radius: 8px; padding: 8px 10px; }
+.shop-row-top { display: flex; gap: 8px; align-items: center; }
+.shop-row-top .shop-name { flex: 1; min-width: 0; }
+.shop-price { width: 90px; }
+.shop-desc { margin-top: 6px; }
+.shop-del { background: none; color: #9a92b8; padding: 0 6px; border: none; }
+.shop-del:hover { background: #4a4270; color: #fff; border-radius: 4px; }
+.shop-row.view { cursor: pointer; }
+.shop-row.view:hover { border-color: #6d4aff; }
+.shop-view-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.shop-view-price { color: #fbbf24; }
+.shop-view-desc { margin-top: 6px; color: #b9b2d0; font-size: 0.85rem; white-space: pre-wrap; }
+.shop-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+button.btn-open { background: #16a34a; }
+button.btn-open:hover { background: #22c55e; }
+button.btn-close { background: #dc2626; }
+button.btn-close:hover { background: #ef4444; }
+
+/* --- Инвентарь --- */
+.card { position: relative; }
+.inv-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.1rem;
+  background: #2a2440;
+  border: 1px solid #3a3355;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.inv-btn:hover { background: #4a4270; border-color: #6d4aff; }
+.inv-row { display: flex; gap: 8px; align-items: center; background: #1c1830; border-radius: 6px; padding: 6px 10px; }
+.inv-row.readonly { color: #e6e1f5; }
+.inv-text { flex: 1; min-width: 0; }
+.inv-del { background: none; color: #9a92b8; border: none; padding: 0 6px; }
+.inv-del:hover { background: #4a4270; color: #fff; border-radius: 4px; }
+
+/* --- Карта мира --- */
+.minimap {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  width: 220px;
+  z-index: 5;
+  cursor: pointer;
+  border: 1px solid #3a3355;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #1c1830;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+.minimap:hover { border-color: #6d4aff; }
+.minimap canvas { display: block; width: 100%; height: auto; }
+.minimap-label { padding: 4px 8px; font-size: 0.75rem; color: #b9b2d0; background: #211d33; }
+.map-full {
+  position: relative;
+  width: 96vw;
+  height: 92vh;
+  display: flex;
+  flex-direction: column;
+  background: #17142a;
+  border: 1px solid #3a3355;
+  border-radius: 14px;
+  padding: 14px;
+  transform-origin: bottom right;
+  animation: mapOpen 0.25s ease;
+}
+@keyframes mapOpen {
+  from { transform: scale(0.15); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+.map-full .modal-close { position: absolute; top: 10px; right: 10px; z-index: 3; }
+.map-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+.map-stage { position: relative; flex: 1; overflow: hidden; border-radius: 10px; background: #1c1830; }
+#mapCanvas { display: block; width: 100%; height: 100%; cursor: grab; }
+#mapCanvas:active { cursor: grabbing; }
+.map-editor {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 240px;
+  background: #211d33;
+  border: 1px solid #3a3355;
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 2;
+}
+.me-open-label { display: flex; gap: 6px; align-items: center; font-size: 0.85rem; color: #b9b2d0; }
+.me-delete { background: #dc2626; }
+.me-delete:hover { background: #ef4444; }
+.me-visit { background: #16a34a; }
+.me-visit:hover { background: #22c55e; }
+#settlementTitle { margin: 0; }
+
+/* --- Маркеры на карте --- */
+.marker-card { width: 320px; }
+.marker-label { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: #9a92b8; }
+.marker-colors { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.marker-color {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  padding: 0;
+  border: 2px solid transparent;
+}
+.marker-color.selected { border-color: #fff; box-shadow: 0 0 0 2px #6d4aff; }
+.marker-colors input[type="color"] {
+  width: 34px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid #3a3355;
+  background: none;
+  cursor: pointer;
+}
+
+/* --- Анимации интерфейса --- */
+/* Плавное закрытие карты (обратное mapOpen) */
+.map-full.map-closing { animation: mapClose 0.25s ease forwards; }
+@keyframes mapClose {
+  from { transform: scale(1); opacity: 1; }
+  to { transform: scale(0.15); opacity: 0; }
+}
+.modal-fade-out { animation: modalFadeOut 0.25s ease forwards; }
+@keyframes modalFadeOut { to { opacity: 0; } }
+
+/* Плавное закрытие модальных окон */
+.modal-card.modal-closing { animation: modalCardClose 0.25s ease forwards; }
+@keyframes modalCardClose {
+  from { transform: translateY(0) scale(1); opacity: 1; }
+  to { transform: translateY(-12px) scale(0.97); opacity: 0; }
+}
+.map-full.modal-closing { animation: mapClose 0.25s ease forwards; }
+
+/* Плавное раскрытие модальных окон (профиль, лог событий, заметки, инвентарь) */
+.modal-card { animation: modalOpen 0.25s ease; }
+@keyframes modalOpen {
+  from { transform: translateY(-18px) scale(0.97); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+/* Плавное появление новых игроков */
+.card.card-enter { animation: cardEnter 0.35s ease; }
+@keyframes cardEnter {
+  from { opacity: 0; transform: translateY(-14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* История бросков: новая запись выезжает сверху вниз */
+.dice-log li.log-enter { animation: logEnter 0.3s ease; }
+@keyframes logEnter {
+  from { opacity: 0; transform: translateY(-14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Перелистывание цифры последнего броска у игрока, как у счётчика */
+.roll-num { display: inline-grid; overflow: hidden; vertical-align: bottom; }
+.roll-num > span { grid-area: 1 / 1; }
+.roll-num.anim .rn-old { animation: rnOldDown 0.45s ease forwards; }
+.roll-num.anim .rn-new { animation: rnNewDown 0.45s ease forwards; }
+@keyframes rnOldDown { to { transform: translateY(110%); opacity: 0; } }
+@keyframes rnNewDown {
+  from { transform: translateY(-110%); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+/* Квесты: появление сверху вниз */
+.quest-row.quest-enter { animation: questEnter 0.3s ease; }
+@keyframes questEnter {
+  from { opacity: 0; transform: translateY(-12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Магазин: плавное появление, золотой контур, волна блеска, затухание */
+#shopPanel.shop-enter { animation: shopEnter 0.35s ease; }
+@keyframes shopEnter {
+  from { opacity: 0; transform: translateY(-14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+#shopPanel.shop-gold-blink { animation: shopGoldBlink 0.9s ease 1; }
+@keyframes shopGoldBlink {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, 0); }
+  50% { box-shadow: 0 0 0 3px #fbbf24; }
+}
+#shopPanel.shop-leave { animation: shopLeave 0.3s ease forwards; }
+@keyframes shopLeave {
+  to { opacity: 0; transform: translateY(-10px); }
+}
+.shop-row.wave { animation: shopWave 0.5s ease; }
+@keyframes shopWave {
+  0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(251, 191, 36, 0); }
+  50% { transform: scale(1.05); box-shadow: 0 0 18px 3px rgba(251, 191, 36, 0.55); }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(251, 191, 36, 0); }
+}
