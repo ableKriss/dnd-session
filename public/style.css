@@ -497,8 +497,24 @@ button.btn-close:hover { background: #ef4444; }
 #settlementTitle { margin: 0; }
 
 /* --- Стрим карты --- */
-.stream-card { width: 720px; }
-.stream-card video { width: 100%; max-height: 60vh; background: #000; border-radius: 8px; margin-top: 10px; }
+.stream-preview {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  width: 320px;
+  z-index: 5;
+  cursor: pointer;
+  border: 1px solid #3a3355;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #1c1830;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+.stream-preview:hover { border-color: #6d4aff; }
+.stream-preview video { display: block; width: 100%; max-height: 180px; background: #000; }
+.stream-preview-label { padding: 4px 8px; font-size: 0.75rem; color: #b9b2d0; background: #211d33; }
+.stream-card { width: 96vw; height: 92vh; }
+.stream-card video { width: 100%; max-height: 70vh; background: #000; border-radius: 8px; margin-top: 10px; }
 
 /* --- Маркеры на карте --- */
 .save-card { width: 420px; }

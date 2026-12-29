@@ -1278,6 +1278,8 @@ $('#saveNotes').addEventListener('click', () => {
 
 let streamActive = false;
 let streamBroadcasterId = null;
+let currentStreamId = null;
+let dismissedStreamId = null;
 let localStream = null;
 let watchingStream = false;
 let viewerPeer = null;
@@ -1285,6 +1287,17 @@ let viewerSocketId = null;
 const streamPeers = new Map();
 const pendingIce = new Map();
 const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+function updateStreamPreview() {
+  const preview = $('#streamPreview');
+  preview.hidden = !streamActive;
+  const video = $('#previewStreamVideo');
+  if (!streamActive) {
+    video.srcObject = null;
+  } else if (isDm() && localStream) {
+    video.srcObject = localStream;
+  }
+}
 
 function updateStreamUI() {
   const dm = isDm();
@@ -1305,6 +1318,7 @@ function updateStreamUI() {
       ? 'Подключаемся к стриму…'
       : (streamActive ? 'Стрим карты доступен' : 'Стрим не активен');
   }
+  updateStreamPreview();
 }
 
 function closeViewerPeer() {
@@ -1315,6 +1329,7 @@ function closeViewerPeer() {
   watchingStream = false;
   $('#remoteStreamVideo').srcObject = null;
   $('#remoteStreamVideo').hidden = true;
+  $('#previewStreamVideo').srcObject = null;
 }
 
 function stopLocalStream() {
@@ -1327,6 +1342,7 @@ function stopLocalStream() {
   pendingIce.clear();
   streamActive = false;
   streamBroadcasterId = null;
+  currentStreamId = null;
   $('#localStreamVideo').srcObject = null;
   updateStreamUI();
 }
@@ -1339,25 +1355,45 @@ async function flushPendingIce(from, pc) {
   }
 }
 
+function startWatching() {
+  if (!streamActive || watchingStream || isDm()) return;
+  watchingStream = true;
+  updateStreamUI();
+  socket.emit('stream:watch', {}, (res) => {
+    if (!res.ok) {
+      watchingStream = false;
+      $('#streamStatus').textContent = res.error || 'Не удалось подключиться к стриму';
+      updateStreamUI();
+    }
+  });
+}
+
+function autoOpenStream() {
+  if (!streamActive || dismissedStreamId === currentStreamId) return;
+  if ($('#streamModal').hidden) openModalAnimated($('#streamModal'));
+  if (!isDm()) startWatching();
+}
+
 $('#openStreamModal').addEventListener('click', () => {
   updateStreamUI();
   openModalAnimated($('#streamModal'));
+  if (!isDm()) startWatching();
 });
-$('#streamClose').addEventListener('click', () => {
-  if (!isDm() && watchingStream) {
-    socket.emit('stream:unwatch');
-    closeViewerPeer();
-  }
+
+$('#streamPreview').addEventListener('click', () => {
+  if (!streamActive) return;
+  updateStreamUI();
+  openModalAnimated($('#streamModal'));
+  if (!isDm()) startWatching();
+});
+
+function closeStreamWindow() {
+  if (currentStreamId) dismissedStreamId = currentStreamId;
   closeModalAnimated($('#streamModal'));
-});
+}
+$('#streamClose').addEventListener('click', closeStreamWindow);
 $('#streamModal').addEventListener('click', (e) => {
-  if (e.target.id === 'streamModal') {
-    if (!isDm() && watchingStream) {
-      socket.emit('stream:unwatch');
-      closeViewerPeer();
-    }
-    closeModalAnimated($('#streamModal'));
-  }
+  if (e.target.id === 'streamModal') closeStreamWindow();
 });
 
 $('#startStream').addEventListener('click', async () => {
@@ -1378,6 +1414,7 @@ $('#startStream').addEventListener('click', async () => {
         if (localStream) localStream.getTracks().forEach((t) => t.stop());
         localStream = null;
         $('#localStreamVideo').srcObject = null;
+        updateStreamPreview();
         return;
       }
       streamActive = true;
@@ -1393,20 +1430,12 @@ $('#stopStream').addEventListener('click', () => {
   socket.emit('stream:stop', {}, () => stopLocalStream());
 });
 
-$('#watchStream').addEventListener('click', () => {
-  if (!streamActive) return;
-  watchingStream = true;
-  updateStreamUI();
-  socket.emit('stream:watch', {}, (res) => {
-    if (!res.ok) {
-      watchingStream = false;
-      $('#streamStatus').textContent = res.error || 'Не удалось подключиться к стриму';
-      updateStreamUI();
-    }
-  });
-});
+$('#watchStream').addEventListener('click', startWatching);
 
 socket.on('stream:state', (s) => {
+  const newId = s.active ? s.id : null;
+  if (s.active && newId !== currentStreamId) dismissedStreamId = null;
+  currentStreamId = newId;
   streamActive = s.active;
   streamBroadcasterId = s.broadcasterId;
   if (!s.active) {
@@ -1414,6 +1443,7 @@ socket.on('stream:state', (s) => {
     closeViewerPeer();
   }
   updateStreamUI();
+  if (s.active && dismissedStreamId !== currentStreamId) autoOpenStream();
 });
 
 socket.on('stream:viewer', async ({ viewerId }) => {
@@ -1460,6 +1490,7 @@ socket.on('stream:offer', async ({ from, offer }) => {
   viewerPeer.ontrack = (e) => {
     $('#remoteStreamVideo').srcObject = e.streams[0];
     $('#remoteStreamVideo').hidden = false;
+    $('#previewStreamVideo').srcObject = e.streams[0];
     $('#streamStatus').textContent = 'Стрим идёт';
   };
   viewerPeer.onicecandidate = (e) => {

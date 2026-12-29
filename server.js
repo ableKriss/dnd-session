@@ -231,12 +231,13 @@ function saveState() {
 const socketsByPlayer = new Map();
 
 // Состояние стрима карты существует только в памяти и не сохраняется в сессию
-let streamState = { active: false, broadcasterId: null, broadcasterSocketId: null };
+let streamNextId = 1;
+let streamState = { active: false, broadcasterId: null, broadcasterSocketId: null, id: null };
 function streamStatePayload() {
-  return { active: streamState.active, broadcasterId: streamState.broadcasterId };
+  return { active: streamState.active, broadcasterId: streamState.broadcasterId, id: streamState.id };
 }
 function stopStream() {
-  streamState = { active: false, broadcasterId: null, broadcasterSocketId: null };
+  streamState = { active: false, broadcasterId: null, broadcasterSocketId: null, id: null };
   io.emit('stream:state', streamStatePayload());
 }
 
@@ -320,7 +321,7 @@ io.on('connection', (socket) => {
       return cb && cb({ ok: false, error: 'Только ДМ может начать стрим' });
     }
     if (streamState.active) return cb && cb({ ok: false, error: 'Стрим уже активен' });
-    streamState = { active: true, broadcasterId: socket.data.playerId, broadcasterSocketId: socket.id };
+    streamState = { active: true, broadcasterId: socket.data.playerId, broadcasterSocketId: socket.id, id: streamNextId++ };
     io.emit('stream:state', streamStatePayload());
     cb && cb({ ok: true });
   });
