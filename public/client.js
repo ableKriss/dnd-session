@@ -2087,8 +2087,15 @@ let markerColor = '#e53935';
 const MARKER_COLORS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#1e88e5', '#8e24aa'];
 let settlementDismissedFor = null;
 
+const MAP_ENABLED = false; // Временно отключает текущую карту; поставь true для возврата
 function renderMap() {
   if (!state) return;
+  if (!MAP_ENABLED) {
+    $('#minimap').hidden = true;
+    $('#mapModal').hidden = true;
+    $('#settlementModal').hidden = true;
+    return;
+  }
   const map = state.map || { seed: null, open: false, visited: null, locations: [], view: { x: 50, y: 50, zoom: 1 } };
   const dm = isDm();
   // Когда ДМ открывает карту, она открывается у всех
