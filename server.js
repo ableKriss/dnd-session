@@ -54,6 +54,7 @@ function normalizePlayer(p) {
     }
   }
   p.customStats = hadCustom || {};
+  p.level = sanitizeLevel(p.level);
   if (!hadCustom) {
     // Старые произвольные статы переезжают в дополнительные
     for (const [k, v] of Object.entries(oldStats)) {
@@ -70,6 +71,12 @@ function normalizePlayer(p) {
 
 function trim(str, max) {
   return typeof str === 'string' ? str.slice(0, max) : '';
+}
+
+// Уровень персонажа — положительное целое число, без модификатора броска
+function sanitizeLevel(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 1 ? Math.trunc(n) : 1;
 }
 
 // Общий бюджет группы: название валюты + количество единиц, макс. 20 записей
@@ -390,6 +397,7 @@ io.on('connection', (socket) => {
         debuffs: [],
         tray: ['d20'],
         inventory: [],
+        level: 1,
         removed: false,
         online: false,
         joinedAt: Date.now(),
@@ -403,6 +411,7 @@ io.on('connection', (socket) => {
     const newAvatar = sanitizeAvatar(data.avatar);
     if (newAvatar !== null) player.avatar = newAvatar;
 
+    player.level = sanitizeLevel(player.level);
     // Первый подключившийся становится хостом и ДМ по умолчанию
     if (!state.hostId) state.hostId = playerId;
     if (!state.dmId) state.dmId = playerId;
@@ -452,6 +461,12 @@ io.on('connection', (socket) => {
     if (!player) return cb && cb({ ok: false, error: 'Нет такого игрока' });
     const isSelf = socket.data.playerId === player.id;
     const isDm = socket.data.playerId === state.dmId;
+
+    // Уровень — отдельная характеристика без модификатора, меняет только ДМ
+    if (data.level !== undefined) {
+      if (!isDm) return cb && cb({ ok: false, error: 'Только ДМ может менять уровень' });
+      player.level = sanitizeLevel(data.level);
+    }
 
     // Статы (стандартные и дополнительные) может менять ТОЛЬКО ДМ
     if (data.standardStats !== undefined || data.customStats !== undefined) {

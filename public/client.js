@@ -216,6 +216,7 @@ function playerCardHtml(p, dmCard) {
         <div class="badges">${badges.join('')}</div>
         ${debuffs ? `<div class="debuffs">${debuffs}</div>` : ''}
         ${last}
+        <div class="card-level" title="Уровень персонажа">Lvl ${esc(p.level ?? 1)}</div>
       </div>
     </div>`;
 }
@@ -973,6 +974,20 @@ function formatMod(s, mod) {
   return eff < 0 ? `−${Math.abs(eff)} к броскам` : `+${eff} к броскам`;
 }
 
+function levelStatRowHtml(p, editable) {
+  const value = p.level ?? 1;
+  if (!editable) {
+    return `<div class="std-stat-row level-stat-row">
+      <span class="std-name">Lvl</span>
+      <span class="std-value">${esc(value)}</span>
+    </div>`;
+  }
+  return `<div class="std-stat-row editable level-stat-row">
+    <span class="std-name">Lvl</span>
+    <input class="std-value-input level-value-input" data-field="level" type="number" min="1" step="1" value="${esc(value)}" title="Уровень персонажа" />
+  </div>`;
+}
+
 function stdStatRowHtml(p, s, editable) {
   const st = (p.stats && p.stats[s.key]) || { value: '', mod: '' };
   if (!editable) {
@@ -1050,6 +1065,7 @@ function openModal(playerId, keepEditing) {
     <section class="modal-section">
       <h3>Статы</h3>
       <div class="std-stats">
+        ${levelStatRowHtml(p, dm && !p.removed)}
         ${STANDARD_STATS.map((s) => stdStatRowHtml(p, s, dm && !p.removed)).join('')}
       </div>
       <h3>Дополнительные статы</h3>
@@ -1141,7 +1157,8 @@ function bindModal(p, canEditLore) {
         const v = row.querySelector('.stat-v').value.trim();
         if (k) customStats[k] = v;
       });
-      socket.emit('character:update', { playerId: p.id, standardStats, customStats }, (res) => {
+      const levelInput = $('#modalCard .level-value-input');
+      socket.emit('character:update', { playerId: p.id, standardStats, customStats, level: levelInput ? levelInput.value.trim() : p.level }, (res) => {
         if (res.ok) {
           modalEditing = false;
           render();

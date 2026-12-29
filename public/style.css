@@ -188,6 +188,17 @@ main {
 
 .last-roll { font-size: 0.85rem; color: #9a92b8; }
 .last-roll b { color: #fbbf24; font-size: 1rem; }
+.card-level {
+  align-self: flex-end;
+  margin-top: auto;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: #3a3355;
+  color: #fbbf24;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
 
 /* Кнопка пересчёта броска и результат применения */
 .apply-btn {
@@ -307,6 +318,8 @@ textarea { resize: vertical; font-family: inherit; }
   align-items: center;
 }
 .std-stat-row.editable { grid-template-columns: 110px 70px 70px 1fr; }
+.std-stat-row.level-stat-row,
+.std-stat-row.level-stat-row.editable { grid-template-columns: 110px 70px; }
 .std-name { color: #c9b8ff; }
 .std-value { font-weight: 600; }
 .std-mod { color: #9a92b8; font-size: 0.85rem; }

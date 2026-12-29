@@ -68,6 +68,7 @@ async function waitState(socket, pred, timeout = 3000) {
   const joinB = await emit(B, 'player:join', { playerId: 'B', name: 'Игрок', characterName: 'Воин' });
   assert(joinB.ok, 'B присоединился');
   assert(joinB.state.players.B.stats.strength && joinB.state.players.B.customStats, 'у новичка есть стандартные статы');
+  assert(joinB.state.players.B.level === 1, 'у новичка уровень 1');
 
   // Стрим карты: только ДМ начинает, зритель получает signaling
   const noStream = await emit(B, 'stream:start', {});
@@ -137,6 +138,11 @@ async function waitState(socket, pred, timeout = 3000) {
   assert(!noStats.ok, 'игрок не может менять стандартные статы');
   const noCustom = await emit(B, 'character:update', { playerId: 'B', customStats: { HP: '1' } });
   assert(!noCustom.ok, 'игрок не может менять дополнительные статы');
+  const noLevel = await emit(B, 'character:update', { playerId: 'B', level: 9 });
+  assert(!noLevel.ok, 'игрок не может менять уровень');
+  const dmLevel = await emit(A, 'character:update', { playerId: 'B', level: 5 });
+  assert(dmLevel.ok, 'ДМ может менять уровень');
+  await waitState(B, (s) => s.players.B.level === 5);
 
   // Лор может редактировать владелец
   const ownLore = await emit(B, 'character:update', { playerId: 'B', lore: 'Легенда' });
@@ -490,6 +496,7 @@ async function waitState(socket, pred, timeout = 3000) {
   assert(joinC.state.players.B.lore === 'Обновлено ДМ', 'лор восстановлен');
   assert(joinC.state.players.B.stats.strength.value === '16', 'стандартные статы восстановлены');
   assert(joinC.state.players.B.customStats.Класс === 'Воин', 'доп. статы восстановлены');
+  assert(joinC.state.players.B.level === 5, 'уровень восстановлен');
   assert(joinC.state.players.B.avatar === png, 'аватар восстановлен');
   assert(joinC.state.players.B.notes === 'Мои заметки', 'заметки восстановлены');
   assert(joinC.state.players.B.inventory.includes('Карта'), 'инвентарь восстановлен');
