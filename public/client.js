@@ -359,32 +359,68 @@ function appliedKey(p) {
   return p.lastRoll && p.lastRoll.applied ? `${p.id}:${p.lastRoll.id}` : null;
 }
 
-let critFailAudio = null;
+const SOUND_MAX_DURATION_MS = 5000;
+const CRIT_SUCCESS_SOUNDS = [
+  '/sounds/crit-success-yara.mp3',
+  '/sounds/crit-success-matadora.mp3',
+  '/sounds/crit-success-tiki.mp3',
+];
+let currentSound = null;
+let currentSoundTimer = null;
 
-// При выпадении 1 на любом кубике проигрывается звуковой эффект
-function playCritFail() {
+// Общий проигрыватель: один звук одновременно и максимум 5 секунд на эффект
+function playSound(src) {
+  let timer = null;
   try {
-    if (!critFailAudio) critFailAudio = new Audio('/sounds/crit-fail.mp3');
-    critFailAudio.currentTime = 0;
-    const playing = critFailAudio.play();
-    if (playing && playing.catch) playing.catch(() => {});
+    if (currentSoundTimer) clearTimeout(currentSoundTimer);
+    if (currentSound) currentSound.pause();
+    const audio = new Audio(src);
+    currentSound = audio;
+    timer = setTimeout(() => {
+      audio.pause();
+      if (currentSound === audio) {
+        currentSound = null;
+        currentSoundTimer = null;
+      }
+    }, SOUND_MAX_DURATION_MS);
+    currentSoundTimer = timer;
+    const finish = () => {
+      clearTimeout(timer);
+      audio.pause();
+      if (currentSound === audio) {
+        currentSound = null;
+        currentSoundTimer = null;
+      }
+    };
+    audio.onended = finish;
+    audio.onerror = finish;
+    audio.ontimeupdate = () => {
+      if (audio.currentTime >= SOUND_MAX_DURATION_MS / 1000) finish();
+    };
+    const playing = audio.play();
+    if (playing && playing.catch) playing.catch(finish);
   } catch {
-    // Аудио недоступно — игнорируем
+    if (timer) clearTimeout(timer);
+    if (currentSound) currentSound.pause();
+    currentSound = null;
+    currentSoundTimer = null;
   }
 }
 
-let neskazhuAudio = null;
+// При выпадении 1 на любом кубике проигрывается звуковой эффект
+function playCritFail() {
+  playSound('/sounds/crit-fail.mp3');
+}
 
 // Скрытый бросок («не скажу») — отдельный звук
 function playNeskazhu() {
-  try {
-    if (!neskazhuAudio) neskazhuAudio = new Audio('/sounds/neskazhu.mp3');
-    neskazhuAudio.currentTime = 0;
-    const playing = neskazhuAudio.play();
-    if (playing && playing.catch) playing.catch(() => {});
-  } catch {
-    // Аудио недоступно — игнорируем
-  }
+  playSound('/sounds/neskazhu.mp3');
+}
+
+// Критический успех: случайно выбираем один из трёх эффектов
+function playCritSuccess() {
+  const src = CRIT_SUCCESS_SOUNDS[Math.floor(Math.random() * CRIT_SUCCESS_SOUNDS.length)];
+  playSound(src);
 }
 
 function checkNewRoll() {
@@ -409,9 +445,13 @@ function checkNewRoll() {
       if (lastEntry.hidden) {
         // Скрытый бросок — «не скажу» и соответствующий звук
         playNeskazhu();
-      } else if (entryGroups(lastEntry).some((g) => (g.rolls || []).includes(1))) {
-        // Выпала 1 на любом кубике — проигрываем звук
-        playCritFail();
+      } else {
+        const groups = entryGroups(lastEntry);
+        const hasCritFail = groups.some((g) => (g.rolls || []).includes(1));
+        const hasCritSuccess = groups.some((g) => (g.rolls || []).includes(g.sides));
+        // Сохраняем приоритет критического провала, если в броске есть и 1, и максимум
+        if (hasCritFail) playCritFail();
+        else if (hasCritSuccess) playCritSuccess();
       }
     }
   }
