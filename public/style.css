@@ -360,6 +360,12 @@ button.danger:hover { background: #6b2434; }
 .quest-row { display: flex; gap: 6px; align-items: center; }
 .quest-row .quest-text { flex: 1; }
 .quest-row.readonly { background: #1c1830; padding: 6px 10px; border-radius: 6px; font-size: 0.85rem; }
+.quest-row.personal-quest-row { align-items: flex-start; }
+.quest-edit, .quest-view { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.quest-edit .quest-text { flex: none; }
+.quest-row .quest-description { width: 100%; font-size: 0.8rem; }
+.quest-title { display: block; }
+.quest-description-view { color: #9a92b8; font-size: 0.8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .quest-del { background: #4a1d2a; padding: 4px 8px; }
 .quest-del:hover { background: #6b2434; }
 .quests-actions { display: flex; gap: 8px; margin: 8px 0 12px; }

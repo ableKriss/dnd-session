@@ -509,10 +509,40 @@ $('#saveBudget').addEventListener('click', () => {
    и личные квесты для каждого игрока. Редактирует ТОЛЬКО ДМ,
    видят все (личные — каждый видит свои, ДМ — любые). */
 
-function questRowHtml(text, editable) {
-  if (!editable) return `<div class="quest-row readonly"><span>${esc(text)}</span></div>`;
-  return `<div class="quest-row">
-    <input class="quest-text" value="${esc(text)}" maxlength="200" placeholder="Квест" />
+function questData(q) {
+  if (!q || typeof q !== 'object') return { text: String(q ?? ''), description: '' };
+  return {
+    text: String(q.text ?? q.title ?? ''),
+    description: String(q.description ?? q.desc ?? ''),
+  };
+}
+
+function questText(q) {
+  return questData(q).text;
+}
+
+function questRowHtml(q, editable, withDescription = false) {
+  const quest = questData(q);
+  if (!editable) {
+    if (!withDescription) return `<div class="quest-row readonly"><span>${esc(quest.text)}</span></div>`;
+    const description = quest.description
+      ? `<div class="quest-description-view">${esc(quest.description)}</div>`
+      : '';
+    return `<div class="quest-row readonly personal-quest-row">
+      <div class="quest-view"><span class="quest-title">${esc(quest.text)}</span>${description}</div>
+    </div>`;
+  }
+  if (!withDescription) {
+    return `<div class="quest-row">
+      <input class="quest-text" value="${esc(quest.text)}" maxlength="200" placeholder="Квест" />
+      <button class="quest-del" title="Удалить">×</button>
+    </div>`;
+  }
+  return `<div class="quest-row personal-quest-row">
+    <div class="quest-edit">
+      <input class="quest-text" value="${esc(quest.text)}" maxlength="200" placeholder="Личный квест" />
+      <textarea class="quest-description" rows="2" maxlength="1000" placeholder="Описание: что нужно сделать и зачем">${esc(quest.description)}</textarea>
+    </div>
     <button class="quest-del" title="Удалить">×</button>
   </div>`;
 }
@@ -533,8 +563,10 @@ let questsPrevPersonal = null;
 function animateNewQuestRows(container, prevTexts) {
   if (!prevTexts) return; // первая отрисовка — без анимации
   container.querySelectorAll('.quest-row').forEach((row) => {
-    const input = row.querySelector('.quest-text');
-    const text = input ? input.value : row.textContent;
+    const title = row.querySelector('.quest-text, .quest-title');
+    const text = title
+      ? (title.tagName === 'INPUT' || title.tagName === 'TEXTAREA' ? title.value : title.textContent)
+      : row.textContent;
     if (!prevTexts.includes(text)) row.classList.add('quest-enter');
   });
 }
@@ -548,7 +580,7 @@ function renderQuests() {
   $('#questsCommon').innerHTML = (quests.common || []).map((t) => questRowHtml(t, dm)).join('')
     || '<div class="empty">Общих квестов нет</div>';
   animateNewQuestRows($('#questsCommon'), questsPrevCommon);
-  questsPrevCommon = (quests.common || []).slice();
+  questsPrevCommon = (quests.common || []).map(questText);
   $('#questsCommonActions').hidden = !dm;
 
   // Личные квесты: ДМ выбирает игрока, остальные видят только свои
@@ -562,18 +594,18 @@ function renderQuests() {
       `<option value="${esc(p.id)}" ${p.id === questsPlayerId ? 'selected' : ''}>${esc(p.name)}</option>`
     ).join('');
     const list = (quests.personal && quests.personal[questsPlayerId]) || [];
-    $('#questsPersonal').innerHTML = list.map((t) => questRowHtml(t, true)).join('')
+    $('#questsPersonal').innerHTML = list.map((q) => questRowHtml(q, true, true)).join('')
       || '<div class="empty">Личных квестов нет</div>';
     animateNewQuestRows($('#questsPersonal'), questsPrevPersonal);
-    questsPrevPersonal = list.slice();
+    questsPrevPersonal = list.map(questText);
     $('#questsPersonalActions').hidden = false;
   } else {
     $('#questsPlayer').hidden = true;
     const myQuests = (quests.personal && quests.personal[myId]) || [];
-    $('#questsPersonal').innerHTML = myQuests.map((t) => questRowHtml(t, false)).join('')
+    $('#questsPersonal').innerHTML = myQuests.map((q) => questRowHtml(q, false, true)).join('')
       || '<div class="empty">Личных квестов нет</div>';
     animateNewQuestRows($('#questsPersonal'), questsPrevPersonal);
-    questsPrevPersonal = myQuests.slice();
+    questsPrevPersonal = myQuests.map(questText);
     $('#questsPersonalActions').hidden = true;
   }
   $('#saveQuestsRow').hidden = !dm;
@@ -589,11 +621,11 @@ $('#questsPlayer').addEventListener('change', (e) => {
   renderQuests();
 });
 
-function addQuestRow(containerSel) {
+function addQuestRow(containerSel, withDescription = false) {
   const container = $(containerSel);
   const empty = container.querySelector('.empty');
   if (empty) empty.remove();
-  container.insertAdjacentHTML('beforeend', questRowHtml('', true));
+  container.insertAdjacentHTML('beforeend', questRowHtml('', true, withDescription));
   const rows = container.querySelectorAll('.quest-row');
   const lastRow = rows[rows.length - 1];
   if (lastRow) lastRow.classList.add('quest-enter');
@@ -602,16 +634,21 @@ function addQuestRow(containerSel) {
 }
 
 $('#addQuestCommon').addEventListener('click', () => addQuestRow('#questsCommon'));
-$('#addQuestPersonal').addEventListener('click', () => addQuestRow('#questsPersonal'));
+$('#addQuestPersonal').addEventListener('click', () => addQuestRow('#questsPersonal', true));
 
-function collectQuests(containerSel) {
+function collectQuests(containerSel, withDescription = false) {
   const arr = [];
   document.querySelectorAll(containerSel + ' .quest-row').forEach((row) => {
     const input = row.querySelector('.quest-text');
-    if (input) {
-      const t = input.value.trim();
-      if (t) arr.push(t);
+    if (!input) return;
+    const text = input.value.trim();
+    if (!text) return;
+    if (!withDescription) {
+      arr.push(text);
+      return;
     }
+    const description = row.querySelector('.quest-description');
+    arr.push({ text, description: description ? description.value.trim() : '' });
   });
   return arr;
 }
@@ -620,7 +657,7 @@ $('#saveQuests').addEventListener('click', () => {
   socket.emit('quests:update', {
     common: collectQuests('#questsCommon'),
     personalPlayerId: questsPlayerId,
-    personal: collectQuests('#questsPersonal'),
+    personal: collectQuests('#questsPersonal', true),
   }, (res) => {
     if (res.ok) {
       questsEditing = false;

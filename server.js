@@ -86,12 +86,28 @@ function sanitizeBudget(list) {
     .filter((s) => s.name !== '');
 }
 
-// Квесты — список текстовых записей
+// Общие квесты — список текстовых записей
 function sanitizeQuests(list) {
   return (Array.isArray(list) ? list : [])
     .slice(0, 50)
     .map((q) => trim(String(q ?? ''), 200))
     .filter((t) => t !== '');
+}
+
+// Личные квесты: название и описание. Старые сохранения со строками поддерживаются.
+function sanitizePersonalQuests(list) {
+  return (Array.isArray(list) ? list : [])
+    .slice(0, 50)
+    .map((q) => {
+      const objectQuest = q && typeof q === 'object';
+      const text = objectQuest ? (q.text ?? q.title ?? '') : q;
+      const description = objectQuest ? (q.description ?? q.desc ?? '') : '';
+      return {
+        text: trim(String(text ?? ''), 200),
+        description: trim(String(description ?? ''), 1000),
+      };
+    })
+    .filter((q) => q.text !== '');
 }
 
 // Товары магазина: название, описание и стоимость (число), макс. 50 позиций
@@ -179,7 +195,7 @@ function sanitizeState(loaded) {
   const personal = {};
   if (rawQuests.personal && typeof rawQuests.personal === 'object') {
     for (const [pid, list] of Object.entries(rawQuests.personal)) {
-      if (loaded.players[pid]) personal[pid] = sanitizeQuests(list);
+      if (loaded.players[pid]) personal[pid] = sanitizePersonalQuests(list);
     }
   }
   loaded.quests = { common: sanitizeQuests(rawQuests.common), personal };
@@ -485,7 +501,7 @@ io.on('connection', (socket) => {
     if (data.common !== undefined) state.quests.common = sanitizeQuests(data.common);
     const pid = data.personalPlayerId;
     if (pid && state.players[pid] && Array.isArray(data.personal)) {
-      state.quests.personal[pid] = sanitizeQuests(data.personal);
+      state.quests.personal[pid] = sanitizePersonalQuests(data.personal);
     }
     broadcast();
     cb && cb({ ok: true });

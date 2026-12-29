@@ -274,8 +274,14 @@ async function waitState(socket, pred, timeout = 3000) {
   assert(!noQuests.ok, 'не-ДМ не может менять квесты');
   await emit(A, 'quests:update', { common: ['Найти артефакт', ''], personalPlayerId: 'B', personal: ['Собрать команду'] });
   await waitState(B, (s) => s.quests.common.length === 1 && s.quests.common[0] === 'Найти артефакт');
-  await waitState(A, (s) => s.quests.personal.B && s.quests.personal.B[0] === 'Собрать команду');
-  console.log('✓ Квесты: общие и личные видны всем, меняет только ДМ');
+  await waitState(A, (s) => s.quests.personal.B && s.quests.personal.B[0].text === 'Собрать команду');
+  const questDescription = 'Найти союзников перед походом';
+  await emit(A, 'quests:update', {
+    personalPlayerId: 'B',
+    personal: [{ text: 'Собрать команду', description: questDescription }],
+  });
+  await waitState(B, (s) => s.quests.personal.B[0].description === questDescription);
+  console.log('✓ Квесты: общие и личные видны всем, описания личных квестов сохраняются');
 
   // Магазин: товары с описанием и ценой; управляет хост/ДМ, игрок — нет
   const noShop = await emit(B, 'shop:update', { items: [{ name: 'хак', price: 1 }] });
@@ -497,7 +503,8 @@ async function waitState(socket, pred, timeout = 3000) {
   assert(JSON.stringify(joinC.state.players.B.tray) === JSON.stringify(['d100', 'd20']), 'лоток кубиков восстановлен');
   assert(joinC.state.eventLog === 'Сессия 1: нашли пещеру', 'лог событий восстановлен');
   assert(joinC.state.quests.common[0] === 'Найти артефакт', 'общие квесты восстановлены');
-  assert(joinC.state.quests.personal.B[0] === 'Собрать команду', 'личные квесты восстановлены');
+  assert(joinC.state.quests.personal.B[0].text === 'Собрать команду', 'личные квесты восстановлены');
+  assert(joinC.state.quests.personal.B[0].description === questDescription, 'описание личного квеста восстановлено');
   assert(joinC.state.shop && joinC.state.shop.items.length === 2 && joinC.state.shop.items[0].name === 'Зелье лечения', 'товары магазина восстановлены');
   assert(joinC.state.shop.open === false, 'состояние магазина (закрыт) восстановлено');
   assert(joinC.state.diceLog.length >= 2, 'история бросков восстановлена');
