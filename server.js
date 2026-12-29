@@ -230,6 +230,16 @@ function saveState() {
 // playerId -> Set<socket.id> (один игрок может быть открыт в нескольких вкладках)
 const socketsByPlayer = new Map();
 
+// Состояние стрима карты существует только в памяти и не сохраняется в сессию
+let streamState = { active: false, broadcasterId: null, broadcasterSocketId: null };
+function streamStatePayload() {
+  return { active: streamState.active, broadcasterId: streamState.broadcasterId };
+}
+function stopStream() {
+  streamState = { active: false, broadcasterId: null, broadcasterSocketId: null };
+  io.emit('stream:state', streamStatePayload());
+}
+
 // Очень маленький шанс, что результат броска скрывается от игроков («не скажу»).
 // Реальное значение видит только ДМ.
 // Шанс, что результат броска скрывается от игроков («не скажу»). Реальное значение видит только ДМ.
@@ -304,6 +314,47 @@ function rollGroup(notation) {
 
 io.on('connection', (socket) => {
   console.log(`[sock] connect ${socket.id} ${new Date().toISOString()}`); // ВРЕМЕННАЯ ДИАГНОСТИКА
+  socket.emit('stream:state', streamStatePayload());
+  socket.on('stream:start', (data, cb) => {
+    if (socket.data.playerId !== state.dmId) {
+      return cb && cb({ ok: false, error: 'Только ДМ может начать стрим' });
+    }
+    if (streamState.active) return cb && cb({ ok: false, error: 'Стрим уже активен' });
+    streamState = { active: true, broadcasterId: socket.data.playerId, broadcasterSocketId: socket.id };
+    io.emit('stream:state', streamStatePayload());
+    cb && cb({ ok: true });
+  });
+  socket.on('stream:stop', (data, cb) => {
+    if (socket.id !== streamState.broadcasterSocketId) {
+      return cb && cb({ ok: false, error: 'Только ведущий может остановить стрим' });
+    }
+    stopStream();
+    cb && cb({ ok: true });
+  });
+  socket.on('stream:watch', (data, cb) => {
+    if (!streamState.active || socket.id === streamState.broadcasterSocketId) {
+      return cb && cb({ ok: false, error: 'Стрим недоступен' });
+    }
+    io.to(streamState.broadcasterSocketId).emit('stream:viewer', { viewerId: socket.id });
+    cb && cb({ ok: true });
+  });
+  socket.on('stream:unwatch', () => {
+    if (streamState.active && streamState.broadcasterSocketId) {
+      io.to(streamState.broadcasterSocketId).emit('stream:viewer-left', { viewerId: socket.id });
+    }
+  });
+  socket.on('stream:offer', (data) => {
+    if (socket.id !== streamState.broadcasterSocketId || !data || !data.to) return;
+    io.to(data.to).emit('stream:offer', { from: socket.id, offer: data.offer });
+  });
+  socket.on('stream:answer', (data) => {
+    if (!streamState.active || socket.id === streamState.broadcasterSocketId || !data || !data.to) return;
+    io.to(data.to).emit('stream:answer', { from: socket.id, answer: data.answer });
+  });
+  socket.on('stream:ice', (data) => {
+    if (!data || !data.to || !data.candidate) return;
+    io.to(data.to).emit('stream:ice', { from: socket.id, candidate: data.candidate });
+  });
   socket.on('player:join', (data, cb) => {
     const playerId = trim(data && data.playerId, 100);
     if (!playerId) return cb && cb({ ok: false, error: 'Нет id игрока' });
@@ -675,6 +726,11 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     console.log(`[sock] disconnect ${socket.data.playerId || socket.id} ${new Date().toISOString()}`); // ВРЕМЕННАЯ ДИАГНОСТИКА
+    if (socket.id === streamState.broadcasterSocketId) {
+      stopStream();
+    } else if (streamState.active && streamState.broadcasterSocketId) {
+      io.to(streamState.broadcasterSocketId).emit('stream:viewer-left', { viewerId: socket.id });
+    }
     const playerId = socket.data.playerId;
     if (!playerId) return;
     const set = socketsByPlayer.get(playerId);

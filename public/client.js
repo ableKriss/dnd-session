@@ -178,6 +178,7 @@ function renderMe() {
     : '<span>Нет профиля</span>';
   $('#meChip').onclick = () => p && openModal(myId);
   $('#openSaveModal').hidden = !isHost();
+  updateStreamUI();
 }
 
 function playerCardHtml(p, dmCard) {
@@ -1271,6 +1272,219 @@ $('#saveNotes').addEventListener('click', () => {
       alert(res.error || 'Ошибка сохранения');
     }
   });
+});
+
+/* ---------- Стрим карты: ДМ делится вкладкой, игроки смотрят ---------- */
+
+let streamActive = false;
+let streamBroadcasterId = null;
+let localStream = null;
+let watchingStream = false;
+let viewerPeer = null;
+let viewerSocketId = null;
+const streamPeers = new Map();
+const pendingIce = new Map();
+const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+function updateStreamUI() {
+  const dm = isDm();
+  const amBroadcaster = streamActive && streamBroadcasterId === myId;
+  $('#dmStreamControls').hidden = !dm;
+  $('#viewerStreamControls').hidden = dm;
+  if (dm) {
+    $('#startStream').hidden = amBroadcaster || streamActive;
+    $('#stopStream').hidden = !amBroadcaster;
+    $('#localStreamVideo').hidden = !amBroadcaster;
+    $('#streamStatus').textContent = amBroadcaster
+      ? 'Стрим активен'
+      : (streamActive ? 'Стрим уже активен' : 'Стрим не активен');
+  } else {
+    $('#watchStream').hidden = !streamActive || watchingStream;
+    $('#remoteStreamVideo').hidden = !watchingStream;
+    $('#streamStatus').textContent = watchingStream
+      ? 'Подключаемся к стриму…'
+      : (streamActive ? 'Стрим карты доступен' : 'Стрим не активен');
+  }
+}
+
+function closeViewerPeer() {
+  if (viewerPeer) viewerPeer.close();
+  if (viewerSocketId) pendingIce.delete(viewerSocketId);
+  viewerPeer = null;
+  viewerSocketId = null;
+  watchingStream = false;
+  $('#remoteStreamVideo').srcObject = null;
+  $('#remoteStreamVideo').hidden = true;
+}
+
+function stopLocalStream() {
+  if (localStream) {
+    localStream.getTracks().forEach((t) => t.stop());
+    localStream = null;
+  }
+  for (const pc of streamPeers.values()) pc.close();
+  streamPeers.clear();
+  pendingIce.clear();
+  streamActive = false;
+  streamBroadcasterId = null;
+  $('#localStreamVideo').srcObject = null;
+  updateStreamUI();
+}
+
+async function flushPendingIce(from, pc) {
+  const list = pendingIce.get(from) || [];
+  pendingIce.delete(from);
+  for (const candidate of list) {
+    try { await pc.addIceCandidate(candidate); } catch { /* игнорируем */ }
+  }
+}
+
+$('#openStreamModal').addEventListener('click', () => {
+  updateStreamUI();
+  openModalAnimated($('#streamModal'));
+});
+$('#streamClose').addEventListener('click', () => {
+  if (!isDm() && watchingStream) {
+    socket.emit('stream:unwatch');
+    closeViewerPeer();
+  }
+  closeModalAnimated($('#streamModal'));
+});
+$('#streamModal').addEventListener('click', (e) => {
+  if (e.target.id === 'streamModal') {
+    if (!isDm() && watchingStream) {
+      socket.emit('stream:unwatch');
+      closeViewerPeer();
+    }
+    closeModalAnimated($('#streamModal'));
+  }
+});
+
+$('#startStream').addEventListener('click', async () => {
+  if (!isDm()) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    $('#streamStatus').textContent = 'Стрим требует HTTPS или localhost';
+    return;
+  }
+  try {
+    localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    $('#localStreamVideo').srcObject = localStream;
+    localStream.getVideoTracks()[0].onended = () => {
+      socket.emit('stream:stop', {}, () => stopLocalStream());
+    };
+    socket.emit('stream:start', {}, (res) => {
+      if (!res.ok) {
+        $('#streamStatus').textContent = res.error || 'Не удалось начать стрим';
+        if (localStream) localStream.getTracks().forEach((t) => t.stop());
+        localStream = null;
+        $('#localStreamVideo').srcObject = null;
+        return;
+      }
+      streamActive = true;
+      streamBroadcasterId = myId;
+      updateStreamUI();
+    });
+  } catch {
+    $('#streamStatus').textContent = 'Не удалось захватить вкладку';
+  }
+});
+
+$('#stopStream').addEventListener('click', () => {
+  socket.emit('stream:stop', {}, () => stopLocalStream());
+});
+
+$('#watchStream').addEventListener('click', () => {
+  if (!streamActive) return;
+  watchingStream = true;
+  updateStreamUI();
+  socket.emit('stream:watch', {}, (res) => {
+    if (!res.ok) {
+      watchingStream = false;
+      $('#streamStatus').textContent = res.error || 'Не удалось подключиться к стриму';
+      updateStreamUI();
+    }
+  });
+});
+
+socket.on('stream:state', (s) => {
+  streamActive = s.active;
+  streamBroadcasterId = s.broadcasterId;
+  if (!s.active) {
+    if (isDm() && localStream) stopLocalStream();
+    closeViewerPeer();
+  }
+  updateStreamUI();
+});
+
+socket.on('stream:viewer', async ({ viewerId }) => {
+  if (!localStream) return;
+  const pc = new RTCPeerConnection(RTC_CONFIG);
+  streamPeers.set(viewerId, pc);
+  localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+  pc.onicecandidate = (e) => {
+    if (e.candidate) socket.emit('stream:ice', { to: viewerId, candidate: e.candidate });
+  };
+  try {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    socket.emit('stream:offer', { to: viewerId, offer: pc.localDescription });
+  } catch (e) {
+    console.error('Stream offer error:', e);
+  }
+});
+
+socket.on('stream:answer', async ({ from, answer }) => {
+  const pc = streamPeers.get(from);
+  if (!pc) return;
+  try {
+    await pc.setRemoteDescription(answer);
+    await flushPendingIce(from, pc);
+  } catch (e) {
+    console.error('Stream answer error:', e);
+  }
+});
+
+socket.on('stream:viewer-left', ({ viewerId }) => {
+  const pc = streamPeers.get(viewerId);
+  if (pc) {
+    pc.close();
+    streamPeers.delete(viewerId);
+  }
+  pendingIce.delete(viewerId);
+});
+
+socket.on('stream:offer', async ({ from, offer }) => {
+  if (viewerPeer) viewerPeer.close();
+  viewerSocketId = from;
+  viewerPeer = new RTCPeerConnection(RTC_CONFIG);
+  viewerPeer.ontrack = (e) => {
+    $('#remoteStreamVideo').srcObject = e.streams[0];
+    $('#remoteStreamVideo').hidden = false;
+    $('#streamStatus').textContent = 'Стрим идёт';
+  };
+  viewerPeer.onicecandidate = (e) => {
+    if (e.candidate) socket.emit('stream:ice', { to: from, candidate: e.candidate });
+  };
+  try {
+    await viewerPeer.setRemoteDescription(offer);
+    await flushPendingIce(from, viewerPeer);
+    const answer = await viewerPeer.createAnswer();
+    await viewerPeer.setLocalDescription(answer);
+    socket.emit('stream:answer', { to: from, answer: viewerPeer.localDescription });
+  } catch (e) {
+    console.error('Stream answer error:', e);
+  }
+});
+
+socket.on('stream:ice', async ({ from, candidate }) => {
+  const pc = streamPeers.get(from) || (viewerPeer && viewerSocketId === from ? viewerPeer : null);
+  if (!pc) return;
+  if (pc.remoteDescription) {
+    try { await pc.addIceCandidate(candidate); } catch { /* игнорируем */ }
+  } else {
+    if (!pendingIce.has(from)) pendingIce.set(from, []);
+    pendingIce.get(from).push(candidate);
+  }
 });
 
 /* ---------- Загрузка сохранения хостом ---------- */

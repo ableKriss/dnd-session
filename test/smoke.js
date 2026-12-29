@@ -69,6 +69,24 @@ async function waitState(socket, pred, timeout = 3000) {
   assert(joinB.ok, 'B присоединился');
   assert(joinB.state.players.B.stats.strength && joinB.state.players.B.customStats, 'у новичка есть стандартные статы');
 
+  // Стрим карты: только ДМ начинает, зритель получает signaling
+  const noStream = await emit(B, 'stream:start', {});
+  assert(!noStream.ok, 'не-DM не может начать стрим');
+  const activeStateB = new Promise((resolve) => B.once('stream:state', resolve));
+  const streamStarted = await emit(A, 'stream:start', {});
+  assert(streamStarted.ok, 'ДМ начал стрим');
+  const activeState = await activeStateB;
+  assert(activeState.active === true && activeState.broadcasterId === 'A', 'зритель получил активный стрим');
+  const viewerEvent = new Promise((resolve) => A.once('stream:viewer', resolve));
+  await emit(B, 'stream:watch', {});
+  const viewer = await viewerEvent;
+  assert(viewer.viewerId === B.id, 'ДМ получил зрителя');
+  const inactiveStateB = new Promise((resolve) => B.once('stream:state', resolve));
+  await emit(A, 'stream:stop', {});
+  const inactiveState = await inactiveStateB;
+  assert(inactiveState.active === false, 'зритель получил остановку стрима');
+  console.log('✓ Стрим карты: ДМ начинает, зритель получает signaling');
+
   // Лоток кубиков: по умолчанию d20, выбор сохраняется за игроком и фильтруется
   assert(JSON.stringify(joinB.state.players.B.tray) === JSON.stringify(['d20']), 'по умолчанию выбран d20');
   const trayRes = await emit(B, 'tray:update', { dice: ['d20', 'd100', '2d6+3'] });

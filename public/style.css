@@ -496,6 +496,10 @@ button.btn-close:hover { background: #ef4444; }
 .me-visit:hover { background: #22c55e; }
 #settlementTitle { margin: 0; }
 
+/* --- Стрим карты --- */
+.stream-card { width: 720px; }
+.stream-card video { width: 100%; max-height: 60vh; background: #000; border-radius: 8px; margin-top: 10px; }
+
 /* --- Маркеры на карте --- */
 .save-card { width: 420px; }
 .marker-card { width: 320px; }
