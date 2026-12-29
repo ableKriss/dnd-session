@@ -10,13 +10,17 @@ const MapGen = require('../public/mapgen.js');
 
 const PORT = 3100;
 const SAVE = path.join(__dirname, '..', 'data', 'test-session.json');
+const AUTH = path.join(__dirname, '..', 'data', 'test-accounts.json');
+const HOST_CONFIG = path.join(__dirname, '..', 'data', 'test-host-account.json');
+const A_AUTH = { login: 'host', password: 'host-password' };
+const B_AUTH = { login: 'player', password: 'player-password' };
 
 function wait(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 function startServer() {
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-      env: { ...process.env, PORT: String(PORT), SAVE_FILE: SAVE },
+      env: { ...process.env, PORT: String(PORT), SAVE_FILE: SAVE, AUTH_FILE: AUTH, HOST_CONFIG_FILE: HOST_CONFIG },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     proc.stdout.on('data', (d) => {
@@ -34,13 +38,17 @@ function connectClient() {
     const socket = io(`http://localhost:${PORT}`, { reconnection: false });
     socket.latest = null;
     socket.on('state', (s) => { socket.latest = s; });
+    socket.on('state:full', (s) => { socket.latest = s; });
     socket.on('connect', () => resolve(socket));
     socket.on('connect_error', reject);
   });
 }
 
 function emit(socket, event, data) {
-  return new Promise((resolve) => socket.emit(event, data, resolve));
+  return new Promise((resolve) => socket.emit(event, data, resolve)).then((res) => {
+    if (res && res.state) socket.latest = res.state;
+    return res;
+  });
 }
 
 async function waitState(socket, pred, timeout = 3000) {
@@ -53,22 +61,40 @@ async function waitState(socket, pred, timeout = 3000) {
 }
 
 (async () => {
-  if (fs.existsSync(SAVE)) fs.unlinkSync(SAVE);
+  for (const file of [SAVE, AUTH, HOST_CONFIG]) {
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+  }
   let server = await startServer();
 
   // A присоединяется первым → становится хостом и ДМ
   const A = await connectClient();
-  const joinA = await emit(A, 'player:join', { playerId: 'A', name: 'Хозяин', characterName: 'ДМ' });
+  const joinA = await emit(A, 'auth:register', { playerId: 'A', ...A_AUTH, name: 'Хозяин', characterName: 'ДМ' });
   assert(joinA.ok && joinA.state.hostId === 'A' && joinA.state.dmId === 'A', 'A — хост и ДМ');
   assert(Array.isArray(joinA.state.budget), 'в состоянии есть общий бюджет');
   console.log('✓ A стал хостом и ДМ');
 
   // B присоединяется
   const B = await connectClient();
-  const joinB = await emit(B, 'player:join', { playerId: 'B', name: 'Игрок', characterName: 'Воин' });
+  const joinB = await emit(B, 'auth:register', { playerId: 'B', ...B_AUTH, name: 'Игрок', characterName: 'Воин' });
   assert(joinB.ok, 'B присоединился');
   assert(joinB.state.players.B.stats.strength && joinB.state.players.B.customStats, 'у новичка есть стандартные статы');
   assert(joinB.state.players.B.level === 1, 'у новичка уровень 1');
+  assert(joinA.state.hostAccountId && joinA.state.players.A.accountId === joinA.state.hostAccountId, 'хост привязан к аккаунту');
+  const authFileRaw = fs.readFileSync(AUTH, 'utf8');
+  assert(!authFileRaw.includes(A_AUTH.password) && !authFileRaw.includes(B_AUTH.password), 'пароли не хранятся в открытом виде');
+  assert(JSON.parse(fs.readFileSync(HOST_CONFIG, 'utf8')).hostLogin === A_AUTH.login, 'хост-логин сохранён в конфиге');
+
+  const authProbe = await connectClient();
+  const unauthorized = await emit(authProbe, 'tray:update', { dice: ['d20'] });
+  assert(!unauthorized.ok, 'неавторизованные действия запрещены');
+  const oldJoin = await emit(authProbe, 'player:join', { playerId: 'X', name: 'Хакер' });
+  assert(!oldJoin.ok, 'старый открытый вход запрещён');
+  const duplicate = await emit(authProbe, 'auth:register', { ...B_AUTH, name: 'Дубль' });
+  assert(!duplicate.ok, 'дuplicate login запрещён');
+  const wrongPassword = await emit(authProbe, 'auth:login', { login: B_AUTH.login, password: 'wrong-password' });
+  assert(!wrongPassword.ok, 'неверный пароль отклонён');
+  authProbe.disconnect();
+  console.log('✓ Аккаунты: регистрация, пароли, хост и отклонение старого входа');
 
   // Стрим карты: только ДМ начинает, зритель получает signaling
   const noStream = await emit(B, 'stream:start', {});
@@ -428,6 +454,16 @@ async function waitState(socket, pred, timeout = 3000) {
   await waitState(A, (s) => s.dmId === 'B');
   console.log('✓ Хост назначил ДМ');
 
+  // Если ДМ не назначен, входящий аккаунт не должен сам получить эту роль.
+  await emit(A, 'dm:assign', { playerId: null });
+  const noDmSocket = await connectClient();
+  const noDmLogin = await emit(noDmSocket, 'auth:login', B_AUTH);
+  assert(noDmLogin.ok && noDmLogin.state.dmId === null, 'вход не назначает ДМ автоматически');
+  noDmSocket.disconnect();
+  await emit(A, 'dm:assign', { playerId: 'B' });
+  await waitState(A, (s) => s.dmId === 'B');
+  console.log('✓ Вход без назначенного ДМ не выдаёт права ДМ');
+
   // Хост без статуса ДМ не управляет магазином, а новый ДМ — может
   const hostNoShop = await emit(A, 'shop:update', { open: true });
   assert(!hostNoShop.ok, 'хост без ДМ не может управлять магазином');
@@ -454,11 +490,48 @@ async function waitState(socket, pred, timeout = 3000) {
 
   // При перезаходе игрок сам автоматически восстанавливается со всеми данными
   const B2 = await connectClient();
-  const rejoin = await emit(B2, 'player:join', { playerId: 'B', name: 'Игрок', characterName: 'Воин' });
+  const rejoin = await emit(B2, 'auth:login', B_AUTH);
   assert(rejoin.ok, 'после перезахода вход разрешён');
   assert(rejoin.state.players.B.removed === false, 'игрок автоматически восстановлен');
   assert(rejoin.state.players.B.online === true, 'игрок снова онлайн');
   assert(rejoin.state.players.B.stats.strength.value === '16' && rejoin.state.players.B.lore === 'Обновлено ДМ', 'данные персонажа на месте');
+  const resumeProbe = await connectClient();
+  const resumed = await emit(resumeProbe, 'auth:resume', { token: rejoin.token });
+  assert(resumed.ok && resumed.playerId === 'B', 'токен восстанавливает того же персонажа');
+  resumeProbe.disconnect();
+
+  const logoutA = await connectClient();
+  const logoutLogin = await emit(logoutA, 'auth:login', B_AUTH);
+  assert(logoutLogin.ok, 'первая сессия для logout-теста создана');
+  const logoutB = await connectClient();
+  const logoutResume = await emit(logoutB, 'auth:resume', { token: logoutLogin.token });
+  assert(logoutResume.ok, 'второй сокет использует тот же токен');
+  const logoutCaller = await connectClient();
+  const revoked = await emit(logoutCaller, 'auth:logout', { token: logoutLogin.token });
+  assert(revoked.ok, 'валидный токен можно отозвать');
+  await wait(100);
+  assert(logoutA.disconnected && logoutB.disconnected, 'logout отключил все сокеты с этим токеном');
+  const oldResume = await connectClient();
+  const oldResumeResult = await emit(oldResume, 'auth:resume', { token: logoutLogin.token });
+  assert(!oldResumeResult.ok, 'отозванный токен больше не восстанавливается');
+  oldResume.disconnect();
+  logoutCaller.disconnect();
+
+  // Если сокет и клиент отправили разные токены, отзываются оба.
+  const mismatchA = await connectClient();
+  const mismatchLoginA = await emit(mismatchA, 'auth:login', B_AUTH);
+  const mismatchB = await connectClient();
+  const mismatchLoginB = await emit(mismatchB, 'auth:login', B_AUTH);
+  assert(mismatchLoginA.token !== mismatchLoginB.token, 'созданы две разные сессии');
+  const mismatchRevoked = await emit(mismatchA, 'auth:logout', { token: mismatchLoginB.token });
+  assert(mismatchRevoked.ok, 'logout с отправленным токеном выполняется');
+  await wait(100);
+  assert(mismatchB.disconnected, 'logout отключает сокет с отправленным токеном');
+  const mismatchResumeA = await emit(mismatchA, 'auth:resume', { token: mismatchLoginA.token });
+  const mismatchResumeB = await emit(mismatchA, 'auth:resume', { token: mismatchLoginB.token });
+  assert(!mismatchResumeA.ok && !mismatchResumeB.ok, 'оба токена отозваны');
+  mismatchA.disconnect();
+  console.log('✓ Logout отзывает все сокеты с одним токеном и оба отправленных токена');
   console.log('✓ Хост удаляет игрока, а при перезаходе он автоматически восстанавливается');
 
   // Загрузка сохранения из файла: только хост, состояние синхронизируется
@@ -489,8 +562,12 @@ async function waitState(socket, pred, timeout = 3000) {
   assert(fs.existsSync(SAVE), 'файл сессии создан');
 
   server = await startServer();
+  const hostProbe = await connectClient();
+  const hostRejoin = await emit(hostProbe, 'auth:login', A_AUTH);
+  assert(hostRejoin.ok && hostRejoin.state.hostId === 'A' && hostRejoin.state.hostAccountId === joinA.state.hostAccountId, 'хост-аккаунт восстановлен после перезапуска');
+  hostProbe.disconnect();
   const C = await connectClient();
-  const joinC = await emit(C, 'player:join', { playerId: 'B', name: 'Игрок', characterName: 'Воин' });
+  const joinC = await emit(C, 'auth:login', B_AUTH);
   assert(joinC.ok, 'B переподключился после перезапуска');
   assert(joinC.state.dmId === 'B' || joinC.state.dmId === 'A', 'ДМ восстановлен после перезапуска');
   assert(joinC.state.players.B.lore === 'Обновлено ДМ', 'лор восстановлен');
@@ -518,8 +595,29 @@ async function waitState(socket, pred, timeout = 3000) {
   assert(joinC.state.diceLog.some((e) => e.applied && e.applied.statKey === 'strength'), 'применённый бросок восстановлен');
   console.log('✓ Сессия полностью восстановлена из файла после перезапуска сервера');
 
+  await wait(700);
   server.kill();
-  if (fs.existsSync(SAVE)) fs.unlinkSync(SAVE);
+  await wait(500);
+  const damagedSave = JSON.parse(fs.readFileSync(SAVE, 'utf8'));
+  delete damagedSave.players.A;
+  damagedSave.hostId = null;
+  damagedSave.players.B.online = true;
+  fs.writeFileSync(SAVE, JSON.stringify(damagedSave, null, 2));
+  server = await startServer();
+  const recoverySocket = await connectClient();
+  const recoveredHost = await emit(recoverySocket, 'auth:login', A_AUTH);
+  assert(recoveredHost.ok && recoveredHost.playerId && recoveredHost.state.hostId === recoveredHost.playerId, 'hostId пересчитывается после создания хост-персонажа');
+  assert(recoveredHost.state.players[recoveredHost.playerId].accountId === recoveredHost.state.hostAccountId, 'новый хост-персонаж привязан к аккаунту');
+  assert(recoveredHost.state.players.B.online === false, 'сохранённые online-флаги сбрасываются при перезапуске');
+  assert((await emit(recoverySocket, 'host:exportSave', {})).ok, 'восстановленный хост сохраняет права');
+  recoverySocket.disconnect();
+  console.log('✓ Хост-аккаунт восстанавливает отсутствующего персонажа');
+
+  await wait(400);
+  server.kill();
+  for (const file of [SAVE, AUTH, HOST_CONFIG]) {
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+  }
   console.log('\n✅ Все тесты пройдены');
   process.exit(0);
 })().catch((e) => {

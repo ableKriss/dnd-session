@@ -5,7 +5,8 @@
   "description": "Тестовая модель помощника для D&D-сессий: синхронизация players, дайсы, дебаффы, листы персонажей",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/smoke.js"
+    "test": "node test/auth.js && node test/smoke.js",
+    "test:auth": "node test/auth.js"
   },
   "dependencies": {
     "express": "^4.21.2",

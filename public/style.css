@@ -55,6 +55,8 @@ input:focus, textarea:focus { outline: 1px solid #6d4aff; }
 }
 .join-card p { margin: 0; color: #9a92b8; }
 .join-card label { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: #9a92b8; }
+.auth-tabs { display: flex; gap: 8px; }
+.auth-tabs button { flex: 1; }
 
 /* --- Шапка --- */
 header {

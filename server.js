@@ -2,11 +2,16 @@ const express = require('express');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { Server } = require('socket.io');
 const MapGen = require('./public/mapgen.js');
+const { AuthStore, normalizeLogin } = require('./auth');
 
 const PORT = process.env.PORT || 3000;
 const SAVE_FILE = process.env.SAVE_FILE || path.join(__dirname, 'data', 'session.json');
+const AUTH_FILE = process.env.AUTH_FILE || path.join(__dirname, 'data', 'accounts.json');
+const HOST_CONFIG_FILE = process.env.HOST_CONFIG_FILE || path.join(__dirname, 'host-account.json');
+const authStore = new AuthStore({ accountsFile: AUTH_FILE, hostConfigFile: HOST_CONFIG_FILE });
 
 // Стандартные статы по шаблону заказчика: значение X и модификатор Y к броскам
 const STANDARD_STATS = ['strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 'charisma'];
@@ -25,6 +30,7 @@ app.use(express.static(path.join(__dirname, 'public'), {
 function defaultState() {
   return {
     hostId: null,
+    hostAccountId: null,
     dmId: null,
     players: {},
     diceLog: [],
@@ -54,6 +60,7 @@ function normalizePlayer(p) {
     }
   }
   p.customStats = hadCustom || {};
+  p.accountId = typeof p.accountId === 'string' && p.accountId ? p.accountId.slice(0, 100) : null;
   p.level = sanitizeLevel(p.level);
   if (!hadCustom) {
     // Старые произвольные статы переезжают в дополнительные
@@ -235,6 +242,9 @@ function loadState() {
 }
 
 let state = loadState();
+// После перезапуска нет живых сокетов: сохранённый online не должен блокировать миграцию.
+for (const player of Object.values(state.players)) player.online = false;
+reconcileAccountState();
 
 // Сохранение сессии в файл с задержкой (debounce), чтобы не дергать диск на каждое событие
 let saveTimer = null;
@@ -252,6 +262,167 @@ function saveState() {
 
 // playerId -> Set<socket.id> (один игрок может быть открыт в нескольких вкладках)
 const socketsByPlayer = new Map();
+
+function reconcileAccountState() {
+  const accounts = authStore.listAccounts();
+  const accountIds = new Set(accounts.map((a) => a.id));
+  for (const player of Object.values(state.players)) {
+    if (player.accountId && !accountIds.has(player.accountId)) player.accountId = null;
+  }
+  for (const account of accounts) {
+    const player = state.players[account.playerId];
+    if (player && (!player.accountId || player.accountId === account.id)) player.accountId = account.id;
+  }
+
+  // Без аккаунтов сохраняем legacy hostId для миграции при первой регистрации.
+  if (!accounts.length) {
+    state.hostAccountId = null;
+    return;
+  }
+
+  const configured = authStore.hostLogin ? authStore.findByLogin(authStore.hostLogin) : null;
+  const hostAccount = authStore.hostLogin ? configured : accounts[0];
+  state.hostAccountId = hostAccount ? hostAccount.id : null;
+  if (hostAccount && !authStore.hostLogin) {
+    try { authStore.setHostLogin(hostAccount.login); } catch (e) {
+      console.error('Не удалось сохранить хост-конфиг:', e.message);
+    }
+  }
+  if (!hostAccount) {
+    state.hostId = null;
+    return;
+  }
+  const hostPlayer = state.players[hostAccount.playerId];
+  if (hostPlayer) {
+    hostPlayer.accountId = hostAccount.id;
+    state.hostId = hostPlayer.id;
+  } else {
+    state.hostId = null;
+  }
+}
+
+function createPlayer(account, profile = {}) {
+  const data = profile && typeof profile === 'object' ? profile : {};
+  const requestedId = typeof data.playerId === 'string' ? data.playerId.trim() : '';
+  const playerId = requestedId && /^[A-Za-z0-9_-]{1,100}$/.test(requestedId) && !state.players[requestedId]
+    ? requestedId
+    : `p-${crypto.randomUUID()}`;
+  const player = {
+    id: playerId,
+    accountId: account.id,
+    name: trim(String(data.name ?? ''), 40) || account.login,
+    characterName: trim(String(data.characterName ?? ''), 40),
+    avatar: '',
+    stats: emptyStandardStats(),
+    customStats: {},
+    lore: '',
+    notes: '',
+    debuffs: [],
+    tray: ['d20'],
+    inventory: [],
+    level: 1,
+    removed: false,
+    online: false,
+    joinedAt: Date.now(),
+    lastRoll: null,
+  };
+  state.players[playerId] = player;
+  account.playerId = playerId;
+  authStore.saveData();
+  return player;
+}
+
+function ensureAccountPlayer(account, profile = {}) {
+  let player = state.players[account.playerId];
+  if (player && player.accountId && player.accountId !== account.id) player = null;
+  if (!player) return createPlayer(account, profile);
+  player.accountId = account.id;
+  player.removed = false;
+  return player;
+}
+
+function isUnusedAccountPlayer(player, account) {
+  if (!player || player.accountId !== account.id || player.online || player.avatar || player.lastRoll || player.level !== 1 || player.characterName || player.lore || player.notes) return false;
+  const name = String(player.name || '').trim().toLowerCase();
+  const allowedNames = new Set([String(account.login).toLowerCase(), 'игрок', 'player', '']);
+  if (!allowedNames.has(name)) return false;
+  if (!Array.isArray(player.tray) || player.tray.length !== 1 || player.tray[0] !== 'd20') return false;
+  if ((player.inventory && player.inventory.length) || (player.debuffs && player.debuffs.length)) return false;
+  if (Object.keys(player.customStats || {}).length) return false;
+  if (!Object.values(player.stats || {}).every((s) => !s || ((s.value === '' || s.value == null) && (s.mod === '' || s.mod == null)))) return false;
+  if (state.diceLog.some((e) => e.playerId === player.id)) return false;
+  const personal = state.quests.personal && state.quests.personal[player.id];
+  return !personal || !personal.length;
+}
+
+function detachSocketFromAccount(socket) {
+  const playerId = socket.data.playerId;
+  const set = socketsByPlayer.get(playerId);
+  if (set) {
+    set.delete(socket.id);
+    if (set.size === 0) {
+      const player = state.players[playerId];
+      if (player) player.online = false;
+    }
+  }
+  socket.leave('players');
+  socket.leave('dm');
+  socket.data.accountId = null;
+  socket.data.playerId = null;
+  socket.data.sessionHash = null;
+}
+
+function attachSocketToAccount(socket, account, token) {
+  const previousPlayerId = account.playerId;
+  const player = ensureAccountPlayer(account);
+  if (socket.data.playerId && (socket.data.accountId !== account.id || socket.data.playerId !== player.id)) {
+    detachSocketFromAccount(socket);
+  }
+  socket.data.accountId = account.id;
+  socket.data.playerId = player.id;
+  socket.data.sessionHash = token ? authStore.sessionHash(token) : null;
+  const wasDm = Boolean(previousPlayerId && state.dmId === previousPlayerId);
+  // ДМ назначает только хост. Автоматически восстанавливаем только его роль
+  // либо текущего ДМ при восстановлении его персонажа.
+  if (wasDm || (!state.dmId && account.id === state.hostAccountId)) state.dmId = player.id;
+  if (!socketsByPlayer.has(player.id)) socketsByPlayer.set(player.id, new Set());
+  socketsByPlayer.get(player.id).add(socket.id);
+  socket.join('players');
+  if (player.id === state.dmId) socket.join('dm');
+  else socket.leave('dm');
+  player.online = true;
+  player.removed = false;
+  reconcileAccountState();
+  return player;
+}
+
+function socketHasValidPlayer(socket) {
+  const player = state.players[socket.data.playerId];
+  return Boolean(
+    socket.data.accountId && socket.data.playerId && socket.data.sessionHash
+    && player && player.accountId === socket.data.accountId
+    && authStore.isSessionValid(socket.data.accountId, socket.data.sessionHash)
+  );
+}
+
+function clearInvalidSocketAuth(socket) {
+  const hasAuthData = socket.data.accountId || socket.data.playerId || socket.data.sessionHash;
+  if (hasAuthData && !socketHasValidPlayer(socket)) detachSocketFromAccount(socket);
+}
+
+function isHostSocket(socket) {
+  return socketHasValidPlayer(socket) && socket.data.accountId === state.hostAccountId;
+}
+
+function authPayload(account, player, token) {
+  return {
+    ok: true,
+    playerId: player.id,
+    token,
+    profile: { name: player.name, characterName: player.characterName, avatar: player.avatar || '' },
+    state: stateFor(player.id),
+  };
+}
 
 // Состояние стрима карты существует только в памяти и не сохраняется в сессию
 let streamNextId = 1;
@@ -283,7 +454,7 @@ function maskHiddenEntry(e) {
 function stateFor(playerId) {
   const hasHidden = state.diceLog.some((e) => e.hidden) ||
     Object.values(state.players).some((p) => p.lastRoll && p.lastRoll.hidden);
-  if (playerId === state.dmId || !hasHidden) return state;
+  if ((playerId && playerId === state.dmId) || !hasHidden) return state;
   const players = {};
   for (const [pid, p] of Object.entries(state.players)) {
     players[pid] = p.lastRoll && p.lastRoll.hidden ? { ...p, lastRoll: maskHiddenEntry(p.lastRoll) } : p;
@@ -291,17 +462,28 @@ function stateFor(playerId) {
   return { ...state, players, diceLog: state.diceLog.map(maskHiddenEntry) };
 }
 
-function broadcast() {
-  // Игроки получают маскированное состояние одним пакетом (как раньше),
-  // ДМ получает полное состояние отдельным событием в свою комнату
-  io.emit('state', stateFor(null));
+function broadcast(exceptSocketId = null) {
   const ids = [];
   for (const socket of io.sockets.sockets.values()) {
     ids.push(socket.data.playerId || 'noname');
+    if (!socketHasValidPlayer(socket)) {
+      if (socket.data.accountId || socket.data.playerId || socket.data.sessionHash) {
+        socket.emit('auth:required', { error: 'Сессия истекла или персонаж изменён, войдите снова' });
+        detachSocketFromAccount(socket);
+      } else {
+        socket.leave('players');
+        socket.leave('dm');
+      }
+      continue;
+    }
     if (socket.data.playerId === state.dmId) socket.join('dm');
     else socket.leave('dm');
   }
-  io.to('dm').emit('state:full', state);
+  // Неавторизованные сокеты не получают состояние сессии.
+  const playerEmitter = exceptSocketId ? io.to('players').except(exceptSocketId) : io.to('players');
+  const dmEmitter = exceptSocketId ? io.to('dm').except(exceptSocketId) : io.to('dm');
+  playerEmitter.emit('state', stateFor(null));
+  dmEmitter.emit('state:full', state);
   console.log(`[broadcast] sockets: ${ids.join(', ')}`); // ВРЕМЕННАЯ ДИАГНОСТИКА
   saveState();
 }
@@ -338,6 +520,16 @@ function rollGroup(notation) {
 
 io.on('connection', (socket) => {
   console.log(`[sock] connect ${socket.id} ${new Date().toISOString()}`); // ВРЕМЕННАЯ ДИАГНОСТИКА
+  const publicEvents = new Set(['auth:register', 'auth:login', 'auth:resume', 'auth:logout', 'player:join']);
+  socket.use((packet, next) => {
+    const event = packet[0];
+    if (!publicEvents.has(event) && !socketHasValidPlayer(socket)) {
+      const ack = packet[packet.length - 1];
+      if (typeof ack === 'function') ack({ ok: false, error: 'Требуется регистрация или вход' });
+      return;
+    }
+    next();
+  });
   socket.emit('stream:state', streamStatePayload());
   socket.on('stream:start', (data, cb) => {
     if (socket.data.playerId !== state.dmId) {
@@ -379,51 +571,98 @@ io.on('connection', (socket) => {
     if (!data || !data.to || !data.candidate) return;
     io.to(data.to).emit('stream:ice', { from: socket.id, candidate: data.candidate });
   });
-  socket.on('player:join', (data, cb) => {
-    const playerId = trim(data && data.playerId, 100);
-    if (!playerId) return cb && cb({ ok: false, error: 'Нет id игрока' });
-
-    let player = state.players[playerId];
-    if (!player) {
-      player = state.players[playerId] = {
-        id: playerId,
-        name: 'Игрок',
-        characterName: '',
-        avatar: '',
-        stats: emptyStandardStats(),
-        customStats: {},
-        lore: '',
-        notes: '',
-        debuffs: [],
-        tray: ['d20'],
-        inventory: [],
-        level: 1,
-        removed: false,
-        online: false,
-        joinedAt: Date.now(),
-        lastRoll: null,
-      };
+  socket.on('auth:register', async (data, cb) => {
+    try {
+      clearInvalidSocketAuth(socket);
+      if (socket.data.accountId) return cb && cb({ ok: false, error: 'Вы уже вошли в аккаунт' });
+      const login = String((data && data.login) ?? '').trim();
+      const password = String((data && data.password) ?? '');
+      const noAccounts = authStore.listAccounts().length === 0;
+      if (noAccounts && authStore.hostLogin && normalizeLogin(login) !== normalizeLogin(authStore.hostLogin)) {
+        return cb && cb({ ok: false, error: `Сначала зарегистрируйте хост-аккаунт «${authStore.hostLogin}»` });
+      }
+      const { account, isFirst } = await authStore.register(login, password);
+      if (isFirst) {
+        state.hostAccountId = account.id;
+        try { authStore.setHostLogin(account.login); } catch (e) {
+          console.error('Не удалось сохранить хост-конфиг:', e.message);
+        }
+        const legacyHost = state.hostId ? state.players[state.hostId] : null;
+        if (legacyHost && (!legacyHost.accountId || !authStore.findById(legacyHost.accountId))) {
+          legacyHost.accountId = account.id;
+          account.playerId = legacyHost.id;
+          authStore.saveData();
+        } else {
+          createPlayer(account, data);
+        }
+        state.hostId = account.playerId;
+        if (!state.dmId) state.dmId = account.playerId;
+      } else {
+        createPlayer(account, data);
+      }
+      reconcileAccountState();
+      const token = authStore.createSession(account.id);
+      const player = attachSocketToAccount(socket, account, token);
+      cb && cb(authPayload(account, player, token));
+      broadcast(socket.id);
+    } catch (e) {
+      cb && cb({ ok: false, error: e.message || 'Не удалось зарегистрироваться' });
     }
-    // Игрок сам перезашёл — автоматически восстанавливаем его с сохранёнными данными
-    player.removed = false;
-    player.name = trim(data.name, 40) || player.name;
-    player.characterName = trim(data.characterName, 40);
-    const newAvatar = sanitizeAvatar(data.avatar);
-    if (newAvatar !== null) player.avatar = newAvatar;
+  });
 
-    player.level = sanitizeLevel(player.level);
-    // Первый подключившийся становится хостом и ДМ по умолчанию
-    if (!state.hostId) state.hostId = playerId;
-    if (!state.dmId) state.dmId = playerId;
+  socket.on('auth:login', async (data, cb) => {
+    try {
+      clearInvalidSocketAuth(socket);
+      if (socket.data.accountId) return cb && cb({ ok: false, error: 'Вы уже вошли в аккаунт' });
+      const account = await authStore.verify(String((data && data.login) ?? ''), String((data && data.password) ?? ''));
+      if (!account) return cb && cb({ ok: false, error: 'Неверный логин или пароль' });
+      const token = authStore.createSession(account.id);
+      const player = attachSocketToAccount(socket, account, token);
+      cb && cb(authPayload(account, player, token));
+      broadcast(socket.id);
+    } catch (e) {
+      cb && cb({ ok: false, error: e.message || 'Не удалось войти' });
+    }
+  });
 
-    if (!socketsByPlayer.has(playerId)) socketsByPlayer.set(playerId, new Set());
-    socketsByPlayer.get(playerId).add(socket.id);
-    player.online = true;
-    socket.data.playerId = playerId;
-    console.log(`[sock] join ${playerId} ${new Date().toISOString()}`); // ВРЕМЕННАЯ ДИАГНОСТИКА
+  socket.on('auth:resume', (data, cb) => {
+    clearInvalidSocketAuth(socket);
+    const token = data && data.token;
+    const account = authStore.accountForToken(token);
+    if (!account) return cb && cb({ ok: false, error: 'Сессия истекла, войдите снова' });
+    try {
+      const player = attachSocketToAccount(socket, account, token);
+      cb && cb(authPayload(account, player, token));
+      broadcast(socket.id);
+    } catch (e) {
+      cb && cb({ ok: false, error: e.message || 'Не удалось восстановить сессию' });
+    }
+  });
 
-    cb && cb({ ok: true, playerId, state });
+  socket.on('auth:logout', (data, cb) => {
+    const sessionHashes = new Set();
+    if (socket.data.sessionHash) sessionHashes.add(socket.data.sessionHash);
+    if (data && typeof data.token === 'string' && data.token) {
+      sessionHashes.add(authStore.sessionHash(data.token));
+    }
+    for (const sessionHash of sessionHashes) {
+      authStore.removeSessionHash(sessionHash);
+      for (const other of io.sockets.sockets.values()) {
+        if (other.id !== socket.id && other.data.sessionHash === sessionHash) {
+          other.emit('auth:required', { error: 'Сессия завершена, войдите снова' });
+          detachSocketFromAccount(other);
+          other.disconnect(true);
+        }
+      }
+    }
+    detachSocketFromAccount(socket);
     broadcast();
+    cb && cb({ ok: true });
+  });
+
+  // Старый открытый вход больше не используется: только регистрация или логин.
+  socket.on('player:join', (data, cb) => {
+    cb && cb({ ok: false, error: 'Используйте регистрацию или вход по логину и паролю' });
   });
 
   socket.on('profile:update', (data, cb) => {
@@ -448,7 +687,7 @@ io.on('connection', (socket) => {
 
   // Лог событий сессии: редактирует ТОЛЬКО хост, видят все
   socket.on('eventlog:update', (data, cb) => {
-    if (socket.data.playerId !== state.hostId) {
+    if (!isHostSocket(socket)) {
       return cb && cb({ ok: false, error: 'Только хост может редактировать лог событий' });
     }
     state.eventLog = trim(String((data && data.text) ?? ''), 100000);
@@ -594,12 +833,14 @@ io.on('connection', (socket) => {
   // Хост может «удалить» игрока: он исчезает из списка и отключается,
   // но ВСЕ данные персонажа (статы, лор, аватар, дебаффы) сохраняются.
   socket.on('player:remove', (data, cb) => {
-    if (socket.data.playerId !== state.hostId) {
+    if (!isHostSocket(socket)) {
       return cb && cb({ ok: false, error: 'Только хост может удалять игроков' });
     }
     const player = state.players[data && data.playerId];
     if (!player) return cb && cb({ ok: false, error: 'Нет такого игрока' });
-    if (player.id === state.hostId) return cb && cb({ ok: false, error: 'Нельзя удалить самого хоста' });
+    if (player.id === state.hostId || (player.accountId && player.accountId === state.hostAccountId)) {
+      return cb && cb({ ok: false, error: 'Нельзя удалить самого хоста' });
+    }
 
     player.removed = true;
     player.online = false;
@@ -618,12 +859,53 @@ io.on('connection', (socket) => {
   });
 
   socket.on('dm:assign', (data, cb) => {
-    if (socket.data.playerId !== state.hostId) {
+    if (!isHostSocket(socket)) {
       return cb && cb({ ok: false, error: 'Только хост может назначать ДМ' });
     }
     const target = data && data.playerId;
     if (target && !state.players[target]) return cb && cb({ ok: false, error: 'Нет такого игрока' });
+    if (target && (!state.players[target].accountId || !authStore.findById(state.players[target].accountId))) {
+      return cb && cb({ ok: false, error: 'ДМ должен быть связан с зарегистрированным аккаунтом' });
+    }
     state.dmId = target || null;
+    broadcast();
+    cb && cb({ ok: true });
+  });
+
+  // Хост может привязать старого незакреплённого персонажа к аккаунту игрока по логину.
+  socket.on('host:linkPlayer', (data, cb) => {
+    if (!isHostSocket(socket)) {
+      return cb && cb({ ok: false, error: 'Только хост может привязывать аккаунты' });
+    }
+    const player = state.players[data && data.playerId];
+    const account = authStore.findByLogin(data && data.login);
+    if (!player || !account) return cb && cb({ ok: false, error: 'Персонаж или аккаунт не найден' });
+    if (player.accountId && player.accountId !== account.id) {
+      return cb && cb({ ok: false, error: 'Персонаж уже привязан к другому аккаунту' });
+    }
+    const previousPlayer = account.playerId && account.playerId !== player.id ? state.players[account.playerId] : null;
+    if (previousPlayer) {
+      if (account.id === state.hostAccountId && previousPlayer.id === state.hostId) {
+        return cb && cb({ ok: false, error: 'Нельзя заменить текущего хост-персонажа через привязку' });
+      }
+      if (!isUnusedAccountPlayer(previousPlayer, account)) {
+        return cb && cb({ ok: false, error: 'Персонаж аккаунта онлайн или содержит данные; выйдите и удалите его перед привязкой' });
+      }
+      const wasDm = state.dmId === previousPlayer.id;
+      const oldSockets = socketsByPlayer.get(previousPlayer.id);
+      if (oldSockets) {
+        for (const sid of oldSockets) {
+          const oldSocket = io.sockets.sockets.get(sid);
+          if (oldSocket) oldSocket.disconnect(true);
+        }
+      }
+      delete state.players[previousPlayer.id];
+      if (wasDm) state.dmId = player.id;
+    }
+    player.accountId = account.id;
+    account.playerId = player.id;
+    reconcileAccountState();
+    authStore.saveData();
     broadcast();
     cb && cb({ ok: true });
   });
@@ -731,7 +1013,7 @@ io.on('connection', (socket) => {
 
   // Хост может экспортировать полное состояние сессии в JSON-файл
   socket.on('host:exportSave', (data, cb) => {
-    if (socket.data.playerId !== state.hostId) {
+    if (!isHostSocket(socket)) {
       return cb && cb({ ok: false, error: 'Только хост может экспортировать сохранение' });
     }
     cb && cb({ ok: true, data: state });
@@ -739,7 +1021,7 @@ io.on('connection', (socket) => {
 
   // Хост может загрузить сохранение сессии из JSON-файла — это заменит текущее состояние
   socket.on('host:importSave', (data, cb) => {
-    if (socket.data.playerId !== state.hostId) {
+    if (!isHostSocket(socket)) {
       return cb && cb({ ok: false, error: 'Только хост может загружать сохранение' });
     }
     try {
@@ -747,7 +1029,26 @@ io.on('connection', (socket) => {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         return cb && cb({ ok: false, error: 'Некорректный файл сохранения' });
       }
-      state = sanitizeState(raw);
+      const hostAccount = authStore.findById(state.hostAccountId);
+      if (!hostAccount || !hostAccount.playerId) {
+        return cb && cb({ ok: false, error: 'Хост-аккаунт не найден; импорт сохранения запрещён' });
+      }
+      const imported = sanitizeState(raw);
+      const hostPlayer = imported.players[hostAccount.playerId];
+      if (!hostPlayer) {
+        return cb && cb({ ok: false, error: 'В файле нет персонажа хост-аккаунта' });
+      }
+      // accountId из файла не доверяем: связи восстанавливаем только из локального AuthStore.
+      for (const player of Object.values(imported.players)) player.accountId = null;
+      for (const account of authStore.listAccounts()) {
+        const player = imported.players[account.playerId];
+        if (player) player.accountId = account.id;
+      }
+      imported.hostAccountId = hostAccount.id;
+      imported.hostId = hostAccount.playerId;
+      hostPlayer.accountId = hostAccount.id;
+      state = imported;
+      reconcileAccountState();
       saveState();
       broadcast();
       cb && cb({ ok: true });
@@ -763,18 +1064,9 @@ io.on('connection', (socket) => {
     } else if (streamState.active && streamState.broadcasterSocketId) {
       io.to(streamState.broadcasterSocketId).emit('stream:viewer-left', { viewerId: socket.id });
     }
-    const playerId = socket.data.playerId;
-    if (!playerId) return;
-    const set = socketsByPlayer.get(playerId);
-    if (!set) return;
-    set.delete(socket.id);
-    if (set.size === 0) {
-      const player = state.players[playerId];
-      if (player) {
-        player.online = false;
-        broadcast();
-      }
-    }
+    const hadIdentity = Boolean(socket.data.playerId);
+    detachSocketFromAccount(socket);
+    if (hadIdentity) broadcast();
   });
 });
 

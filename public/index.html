@@ -11,14 +11,25 @@
   <div id="joinScreen" class="join-screen" hidden>
     <form id="joinForm" class="join-card">
       <h1>⚔️ D&amp;D Сессия</h1>
-      <p>Войдите, чтобы подключиться к сессии</p>
-      <label>Ваше имя
-        <input id="joinName" maxlength="40" required placeholder="Например, Атрей" />
+      <p id="joinHint">Войдите по логину и паролю</p>
+      <div class="auth-tabs">
+        <button type="button" id="loginTab">Вход</button>
+        <button type="button" id="registerTab" class="secondary">Регистрация</button>
+      </div>
+      <label>Логин
+        <input id="joinLogin" maxlength="40" required autocomplete="username" placeholder="Ваш логин" />
       </label>
-      <label>Персонаж (необязательно)
+      <label>Пароль
+        <input id="joinPassword" type="password" minlength="8" maxlength="200" required autocomplete="current-password" placeholder="Не менее 8 символов" />
+      </label>
+      <label id="joinNameRow" hidden>Ваше имя
+        <input id="joinName" maxlength="40" placeholder="Например, Атрей" />
+      </label>
+      <label id="joinCharacterRow" hidden>Персонаж (необязательно)
         <input id="joinCharacter" maxlength="40" placeholder="Например, Элронд" />
       </label>
-      <button type="submit">Войти</button>
+      <button id="joinSubmit" type="submit">Войти</button>
+      <div id="joinError" class="error"></div>
     </form>
   </div>
 
@@ -30,6 +41,7 @@
         <button id="openNotes" class="secondary">📝 Заметки</button>
         <button id="openSaveModal" class="secondary" hidden>💾 Сохранение</button>
         <button id="openStreamModal" class="secondary">📺 Стрим карты</button>
+        <button id="logoutButton" class="secondary" hidden>Выйти</button>
       </nav>
       <div id="meChip" title="Мой профиль"></div>
       <div id="connStatus"><span class="dot off"></span><span id="connText">offline</span></div>

@@ -8,8 +8,8 @@ function uid() {
   return 'p-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
-const myId = localStorage.getItem('dndPlayerId') || uid();
-localStorage.setItem('dndPlayerId', myId);
+// ID персонажа приходит от сервера после входа в аккаунт, а не из localStorage.
+let myId = null;
 
 let myProfile = null;
 try { myProfile = JSON.parse(localStorage.getItem('dndProfile') || 'null'); } catch { myProfile = null; }
@@ -1066,6 +1066,7 @@ function openModal(playerId, keepEditing) {
 
   const isSelf = p.id === myId;
   const dm = isDm();
+  const host = isHost();
   const canEditLore = isSelf || dm;
 
   const debuffBadges = (p.debuffs || []).map((d) =>
@@ -1124,6 +1125,15 @@ function openModal(playerId, keepEditing) {
            <button id="saveLore">Сохранить лор</button>`
         : `<p class="lore-text">${esc(p.lore) || '<span class="empty">Лора нет</span>'}</p>`}
     </section>
+
+    ${host && !p.removed && !p.accountId ? `
+    <section class="modal-section">
+      <h3>Привязка аккаунта</h3>
+      <div class="debuff-add">
+        <input id="linkAccountLogin" maxlength="40" placeholder="Логин аккаунта игрока" />
+        <button id="linkAccount">Привязать</button>
+      </div>
+    </section>` : ''}
 
     ${dm && !p.removed ? `
     <section class="modal-section dm-panel">
@@ -1239,6 +1249,18 @@ function bindModal(p, canEditLore) {
         });
       };
     });
+  }
+
+  if (isHost() && !p.removed && !p.accountId) {
+    $('#linkAccount').onclick = () => {
+      const login = $('#linkAccountLogin').value.trim();
+      if (!login) return;
+      socket.emit('host:linkPlayer', { playerId: p.id, login }, (res) => {
+        if (!res.ok) return alert(res.error || 'Не удалось привязать аккаунт');
+        modalEditing = false;
+        render();
+      });
+    };
   }
 
   if (isHost() && !p.removed) {
@@ -2716,40 +2738,121 @@ window.addEventListener('resize', () => {
   if (settlementLoc && !$('#settlementModal').hidden) renderSettlement();
 });
 
-/* ---------- Вход и сокеты ---------- */
+/* ---------- Регистрация, вход и сокеты ---------- */
 
-function showJoin() { $('#joinScreen').hidden = false; $('#app').hidden = true; }
-function showApp() { $('#joinScreen').hidden = true; $('#app').hidden = false; }
+let authMode = 'login';
 
-$('#joinForm').addEventListener('submit', (e) => {
-  e.preventDefault();
-  doJoin({
-    name: $('#joinName').value.trim(),
-    characterName: $('#joinCharacter').value.trim(),
-    avatar: '',
-  });
-});
+function showJoin() {
+  $('#joinScreen').hidden = false;
+  $('#app').hidden = true;
+  $('#logoutButton').hidden = true;
+}
 
-function doJoin(profile) {
-  socket.emit('player:join', { playerId: myId, ...profile }, (res) => {
+function showApp() {
+  $('#joinScreen').hidden = true;
+  $('#app').hidden = false;
+  $('#logoutButton').hidden = false;
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  const register = mode === 'register';
+  $('#loginTab').classList.toggle('secondary', register);
+  $('#registerTab').classList.toggle('secondary', !register);
+  $('#joinNameRow').hidden = !register;
+  $('#joinCharacterRow').hidden = !register;
+  $('#joinName').required = register;
+  $('#joinHint').textContent = register
+    ? 'Создайте аккаунт. Первый аккаунт станет хостом, персонаж привязывается к нему.'
+    : 'Войдите по логину и паролю';
+  $('#joinSubmit').textContent = register ? 'Зарегистрироваться' : 'Войти';
+  $('#joinPassword').autocomplete = register ? 'new-password' : 'current-password';
+  $('#joinError').textContent = '';
+}
+
+$('#loginTab').addEventListener('click', () => setAuthMode('login'));
+$('#registerTab').addEventListener('click', () => setAuthMode('register'));
+
+function showAuthError(message) {
+  $('#joinError').textContent = message || 'Ошибка подключения';
+}
+
+function authSucceeded(res) {
+  myId = res.playerId;
+  if (res.token) localStorage.setItem('dndAuthToken', res.token);
+  if (res.state) state = res.state;
+  if (res.profile) {
+    myProfile = res.profile;
+    localStorage.setItem('dndProfile', JSON.stringify(myProfile));
+  }
+  showApp();
+  if (state) render();
+}
+
+function authenticate() {
+  const payload = {
+    login: $('#joinLogin').value.trim(),
+    password: $('#joinPassword').value,
+  };
+  if (authMode === 'register') {
+    payload.name = $('#joinName').value.trim();
+    payload.characterName = $('#joinCharacter').value.trim();
+  }
+  $('#joinError').textContent = '';
+  socket.emit(authMode === 'register' ? 'auth:register' : 'auth:login', payload, (res) => {
     if (!res.ok) {
-      alert(res.error || 'Ошибка подключения');
-      showJoin();
+      showAuthError(res.error);
       return;
     }
-    myProfile = { name: profile.name, characterName: profile.characterName, avatar: profile.avatar || '' };
-    localStorage.setItem('dndProfile', JSON.stringify(myProfile));
-    showApp();
+    authSucceeded(res);
   });
 }
 
+$('#joinForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  authenticate();
+});
+
+function resumeAuth() {
+  const token = localStorage.getItem('dndAuthToken');
+  if (!token) {
+    showJoin();
+    return;
+  }
+  socket.emit('auth:resume', { token }, (res) => {
+    if (!res.ok) {
+      localStorage.removeItem('dndAuthToken');
+      myId = null;
+      showJoin();
+      return;
+    }
+    authSucceeded(res);
+  });
+}
+
+$('#logoutButton').addEventListener('click', () => {
+  const token = localStorage.getItem('dndAuthToken');
+  // Локальный выход не должен зависеть от callback disconnected-сокета.
+  localStorage.removeItem('dndAuthToken');
+  myId = null;
+  state = null;
+  showJoin();
+  socket.emit('auth:logout', { token }, () => {});
+});
+
 socket.on('connect', () => {
   setConn(true);
-  if (myProfile) doJoin(myProfile);
-  else showJoin();
+  resumeAuth();
 });
 socket.on('disconnect', () => setConn(false));
+socket.on('auth:required', () => {
+  localStorage.removeItem('dndAuthToken');
+  myId = null;
+  state = null;
+  showJoin();
+});
 socket.on('state', (s) => {
+  if (!myId) return;
   // ДМ получает этот пакет сразу перед state:full. Не рендерим его дважды:
   // повторная перерисовка стирает анимации нового броска и зелёную рамку.
   if (s.dmId === myId) return;
@@ -2759,8 +2862,16 @@ socket.on('state', (s) => {
 // ДМ получает полное состояние (реальные значения скрытых бросков).
 // Роль определяем по payload: при назначении ДМ старое состояние ещё не обновлено.
 socket.on('state:full', (s) => {
+  if (!myId) return;
   if (s.dmId === myId) {
     state = s;
     render();
   }
 });
+
+if (myProfile) {
+  $('#joinName').value = myProfile.name || '';
+  $('#joinCharacter').value = myProfile.characterName || '';
+}
+setAuthMode('login');
+showJoin();
