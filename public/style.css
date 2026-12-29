@@ -513,8 +513,43 @@ button.btn-close:hover { background: #ef4444; }
 .stream-preview:hover { border-color: #6d4aff; }
 .stream-preview video { display: block; width: 100%; max-height: 180px; background: #000; }
 .stream-preview-label { padding: 4px 8px; font-size: 0.75rem; color: #b9b2d0; background: #211d33; }
-.stream-card { width: 96vw; height: 92vh; }
-.stream-card video { width: 100%; max-height: 70vh; background: #000; border-radius: 8px; margin-top: 10px; }
+.stream-menu-card { width: 420px; }
+.stream-fullscreen-modal { background: rgba(0, 0, 0, 0.85); }
+.stream-full {
+  width: 100vw;
+  height: 100vh;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #000;
+  overflow: hidden;
+}
+.stream-full video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+.stream-full .modal-close {
+  top: 16px;
+  right: 16px;
+  z-index: 4;
+  padding: 4px 10px;
+  border-radius: 50%;
+  background: rgba(20, 18, 31, 0.75);
+}
+.stream-full-label {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: rgba(20, 18, 31, 0.75);
+  color: #e8e4f0;
+  font-size: 0.8rem;
+  pointer-events: none;
+}
 
 /* --- Маркеры на карте --- */
 .save-card { width: 420px; }

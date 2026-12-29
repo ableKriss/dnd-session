@@ -181,7 +181,7 @@
   </div>
 
   <div id="streamModal" class="modal" hidden>
-    <div class="modal-card stream-card">
+    <div class="modal-card stream-menu-card">
       <button class="modal-close" id="streamClose">×</button>
       <h2>📺 Стрим карты</h2>
       <div id="streamStatus" class="empty"></div>
@@ -189,12 +189,20 @@
         <p class="empty">При запуске выбери вкладку с Azgaar Fantasy Map Generator.</p>
         <button id="startStream">Начать стрим</button>
         <button id="stopStream" class="secondary" hidden>Остановить стрим</button>
-        <video id="localStreamVideo" autoplay muted playsinline hidden></video>
       </div>
       <div id="viewerStreamControls" hidden>
         <button id="watchStream">Смотреть стрим</button>
-        <video id="remoteStreamVideo" autoplay playsinline hidden></video>
       </div>
+      <button id="openStreamFullscreen" class="secondary" hidden>Открыть на весь экран</button>
+    </div>
+  </div>
+
+  <div id="streamFullscreen" class="modal stream-fullscreen-modal" hidden>
+    <div class="map-full stream-full">
+      <button class="modal-close" id="streamFullscreenClose">×</button>
+      <video id="localStreamVideo" autoplay muted playsinline hidden></video>
+      <video id="remoteStreamVideo" autoplay playsinline hidden></video>
+      <div class="stream-full-label">📺 Стрим карты</div>
     </div>
   </div>
 

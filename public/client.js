@@ -1304,16 +1304,19 @@ function updateStreamUI() {
   const amBroadcaster = streamActive && streamBroadcasterId === myId;
   $('#dmStreamControls').hidden = !dm;
   $('#viewerStreamControls').hidden = dm;
+  $('#openStreamFullscreen').hidden = !streamActive || (dm && !amBroadcaster);
   if (dm) {
     $('#startStream').hidden = amBroadcaster || streamActive;
     $('#stopStream').hidden = !amBroadcaster;
-    $('#localStreamVideo').hidden = !amBroadcaster;
+    $('#localStreamVideo').hidden = !amBroadcaster || !localStream;
+    $('#remoteStreamVideo').hidden = true;
     $('#streamStatus').textContent = amBroadcaster
       ? 'Стрим активен'
       : (streamActive ? 'Стрим уже активен' : 'Стрим не активен');
   } else {
     $('#watchStream').hidden = !streamActive || watchingStream;
     $('#remoteStreamVideo').hidden = !watchingStream;
+    $('#localStreamVideo').hidden = true;
     $('#streamStatus').textContent = watchingStream
       ? 'Подключаемся к стриму…'
       : (streamActive ? 'Стрим карты доступен' : 'Стрим не активен');
@@ -1368,32 +1371,42 @@ function startWatching() {
   });
 }
 
+function openStreamFullscreen(force = false) {
+  if (!streamActive) return;
+  if (!force && dismissedStreamId === currentStreamId) return;
+  if ($('#streamFullscreen').hidden) openModalAnimated($('#streamFullscreen'));
+  if (!isDm()) startWatching();
+}
+
 function autoOpenStream() {
   if (!streamActive || dismissedStreamId === currentStreamId) return;
-  if ($('#streamModal').hidden) openModalAnimated($('#streamModal'));
-  if (!isDm()) startWatching();
+  openStreamFullscreen();
 }
 
 $('#openStreamModal').addEventListener('click', () => {
   updateStreamUI();
   openModalAnimated($('#streamModal'));
-  if (!isDm()) startWatching();
 });
+
+$('#openStreamFullscreen').addEventListener('click', () => openStreamFullscreen(true));
 
 $('#streamPreview').addEventListener('click', () => {
   if (!streamActive) return;
   updateStreamUI();
-  openModalAnimated($('#streamModal'));
-  if (!isDm()) startWatching();
+  openStreamFullscreen(true);
 });
 
 function closeStreamWindow() {
   if (currentStreamId) dismissedStreamId = currentStreamId;
-  closeModalAnimated($('#streamModal'));
+  closeModalAnimated($('#streamFullscreen'));
 }
-$('#streamClose').addEventListener('click', closeStreamWindow);
+$('#streamFullscreenClose').addEventListener('click', closeStreamWindow);
+$('#streamFullscreen').addEventListener('click', (e) => {
+  if (e.target.id === 'streamFullscreen') closeStreamWindow();
+});
+$('#streamClose').addEventListener('click', () => closeModalAnimated($('#streamModal')));
 $('#streamModal').addEventListener('click', (e) => {
-  if (e.target.id === 'streamModal') closeStreamWindow();
+  if (e.target.id === 'streamModal') closeModalAnimated($('#streamModal'));
 });
 
 $('#startStream').addEventListener('click', async () => {
@@ -1430,7 +1443,7 @@ $('#stopStream').addEventListener('click', () => {
   socket.emit('stream:stop', {}, () => stopLocalStream());
 });
 
-$('#watchStream').addEventListener('click', startWatching);
+$('#watchStream').addEventListener('click', () => openStreamFullscreen(true));
 
 socket.on('stream:state', (s) => {
   const newId = s.active ? s.id : null;
@@ -1441,6 +1454,7 @@ socket.on('stream:state', (s) => {
   if (!s.active) {
     if (isDm() && localStream) stopLocalStream();
     closeViewerPeer();
+    closeModalAnimated($('#streamFullscreen'));
   }
   updateStreamUI();
   if (s.active && dismissedStreamId !== currentStreamId) autoOpenStream();
