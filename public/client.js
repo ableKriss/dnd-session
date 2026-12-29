@@ -2655,6 +2655,18 @@ socket.on('connect', () => {
   else showJoin();
 });
 socket.on('disconnect', () => setConn(false));
-socket.on('state', (s) => { state = s; render(); });
-// ДМ additionally получает полное состояние (реальные значения скрытых бросков)
-socket.on('state:full', (s) => { if (isDm()) { state = s; render(); } });
+socket.on('state', (s) => {
+  // ДМ получает этот пакет сразу перед state:full. Не рендерим его дважды:
+  // повторная перерисовка стирает анимации нового броска и зелёную рамку.
+  if (s.dmId === myId) return;
+  state = s;
+  render();
+});
+// ДМ получает полное состояние (реальные значения скрытых бросков).
+// Роль определяем по payload: при назначении ДМ старое состояние ещё не обновлено.
+socket.on('state:full', (s) => {
+  if (s.dmId === myId) {
+    state = s;
+    render();
+  }
+});
