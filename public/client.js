@@ -1416,7 +1416,10 @@ $('#startStream').addEventListener('click', async () => {
     return;
   }
   try {
-    localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    localStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 60, max: 60 } },
+      audio: false,
+    });
     $('#localStreamVideo').srcObject = localStream;
     localStream.getVideoTracks()[0].onended = () => {
       socket.emit('stream:stop', {}, () => stopLocalStream());
