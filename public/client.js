@@ -24,7 +24,10 @@ let eventLogEditing = false;
 let notesEditing = false;
 
 // localtunnel не проксирует websocket — для tunnel-адресов используем polling
-const socket = io(location.hostname.endsWith('.loca.lt') ? { transports: ['polling'] } : {});
+const socket = io({
+  auth: { diceEvents: true },
+  ...(location.hostname.endsWith('.loca.lt') ? { transports: ['polling'] } : {}),
+});
 
 // Стандартные статы: значение X и модификатор Y к броскам со знаком из шаблона
 const STANDARD_STATS = [
@@ -143,13 +146,39 @@ function statName(key) {
 /* ---------- Рендер ---------- */
 
 let renderFrame = null;
+let renderDiceOnly = false;
 
-function scheduleRender() {
-  if (renderFrame !== null) return;
+function scheduleRender(diceOnly = false) {
+  if (renderFrame !== null) {
+    // Полный рендер имеет приоритет над частичным.
+    if (!diceOnly) renderDiceOnly = false;
+    return;
+  }
+  renderDiceOnly = diceOnly;
   renderFrame = requestAnimationFrame(() => {
+    const onlyDice = renderDiceOnly;
     renderFrame = null;
-    render();
+    renderDiceOnly = false;
+    if (onlyDice) renderDice();
+    else render();
   });
+}
+
+function refreshOpenProfile() {
+  if (!modalPlayerId || modalEditing) return;
+  const mp = state.players[modalPlayerId];
+  // Удалённого игрока не-хост в модалке не видит
+  if (mp && mp.removed && !isHost()) closeModal();
+  else openModal(modalPlayerId, true);
+}
+
+function renderDice() {
+  if (!state) return;
+  // Для броска не перерисовываем бюджет, магазин, карту, лоток и остальные панели.
+  renderPlayers();
+  renderLog();
+  checkNewRoll();
+  refreshOpenProfile();
 }
 
 function render() {
@@ -157,6 +186,7 @@ function render() {
     cancelAnimationFrame(renderFrame);
     renderFrame = null;
   }
+  renderDiceOnly = false;
   if (!state) return;
   renderMe();
   renderPlayers();
@@ -167,12 +197,7 @@ function render() {
   renderMap();
   renderLog();
   checkNewRoll();
-  if (modalPlayerId && !modalEditing) {
-    const mp = state.players[modalPlayerId];
-    // Удалённого игрока не-хост в модалке не видит
-    if (mp && mp.removed && !isHost()) closeModal();
-    else openModal(modalPlayerId, true);
-  }
+  refreshOpenProfile();
   // Обновляем открытые окна логов/заметок, если пользователь не печатает
   if (!$('#eventLogModal').hidden && !eventLogEditing) $('#eventLogText').value = state.eventLog || '';
   const myPlayer = me();
@@ -1664,6 +1689,23 @@ socket.on('stream:ice', async ({ from, candidate }) => {
 /* ---------- Конструктор дайсов ---------- */
 
 const DICE_RE = /^\s*(\d{1,2})?\s*d\s*(\d{1,4})\s*(?:([+-])\s*(\d{1,4}))?\s*$/i;
+
+function isValidDiceNotation(expression) {
+  const m = DICE_RE.exec(expression || '');
+  if (!m) return false;
+  const count = m[1] ? parseInt(m[1], 10) : 1;
+  const sides = parseInt(m[2], 10);
+  const mod = m[4] ? parseInt(m[4], 10) * (m[3] === '-' ? -1 : 1) : 0;
+  return count >= 1 && count <= 20 && sides >= 2 && sides <= 1000 && Math.abs(mod) <= 100;
+}
+
+function normalizeTray(dice) {
+  const list = Array.isArray(dice) ? dice : ['d20'];
+  return list.slice(0, 10)
+    .map((die) => String(die ?? '').trim().slice(0, 30))
+    .filter(isValidDiceNotation);
+}
+
 // Лоток кубиков хранится на сервере за игроком: по умолчанию d20 и сохраняется между сессиями
 function trayDice() {
   const p = me();
@@ -1671,7 +1713,14 @@ function trayDice() {
 }
 
 function saveTray(dice) {
-  socket.emit('tray:update', { dice }, () => {});
+  const next = normalizeTray(dice);
+  const player = me();
+  if (player) {
+    // Лоток виден сразу; серверный ответ только подтверждает или очищает его.
+    player.tray = next;
+    renderTray();
+  }
+  socket.emit('tray:update', { dice: next }, () => {});
 }
 
 let prevTray = null;
@@ -1712,7 +1761,7 @@ function renderTray() {
 function addToTray(notation) {
   const val = String(notation || '').trim();
   if (!val) return;
-  if (!DICE_RE.test(val)) {
+  if (!isValidDiceNotation(val)) {
     $('#diceError').textContent = 'Некорректно. Примеры: d20, 2d6+3';
     return;
   }
@@ -2801,6 +2850,36 @@ socket.on('auth:required', () => {
   state = null;
   showJoin();
 });
+function applyTrayUpdate(playerId, tray) {
+  if (!state || !Array.isArray(tray)) return;
+  const player = state.players[playerId];
+  if (!player) return;
+  const previous = Array.isArray(player.tray) ? player.tray : [];
+  const changed = previous.length !== tray.length || previous.some((die, i) => die !== tray[i]);
+  player.tray = tray.slice();
+  if (changed && playerId === myId) renderTray();
+}
+
+function applyDiceEntry(entry, full) {
+  if (!state || !entry || !entry.playerId || full !== isDm()) return;
+  const player = state.players[entry.playerId];
+  if (!player) return;
+  if (!Array.isArray(state.diceLog)) state.diceLog = [];
+  const index = state.diceLog.findIndex((e) => String(e && e.id) === String(entry.id));
+  if (index === -1) {
+    state.diceLog.push(entry);
+    if (state.diceLog.length > 200) state.diceLog = state.diceLog.slice(-200);
+  } else {
+    state.diceLog[index] = entry;
+  }
+  player.lastRoll = entry;
+  scheduleRender(true);
+}
+
+socket.on('tray:updated', (payload) => applyTrayUpdate(payload && payload.playerId, payload && payload.tray));
+socket.on('dice:updated', (payload) => applyDiceEntry(payload && payload.entry, false));
+socket.on('dice:updated:full', (payload) => applyDiceEntry(payload && payload.entry, true));
+
 socket.on('state', (s) => {
   if (!myId) return;
   // ДМ получает этот пакет сразу перед state:full. Не рендерим его дважды:

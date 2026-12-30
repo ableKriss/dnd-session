@@ -20,7 +20,7 @@ function wait(ms) { return new Promise((r) => setTimeout(r, ms)); }
 function startServer() {
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-      env: { ...process.env, PORT: String(PORT), SAVE_FILE: SAVE, AUTH_FILE: AUTH, HOST_CONFIG_FILE: HOST_CONFIG, DATABASE_URL: '' },
+      env: { ...process.env, PORT: String(PORT), SAVE_FILE: SAVE, AUTH_FILE: AUTH, HOST_CONFIG_FILE: HOST_CONFIG, DATABASE_URL: '', SECRET_ROLL_CHANCE: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     proc.stdout.on('data', (d) => {
@@ -32,13 +32,36 @@ function startServer() {
   });
 }
 
+function applyDiceUpdate(socket, entry) {
+  if (!socket.latest || !entry) return;
+  const log = socket.latest.diceLog || (socket.latest.diceLog = []);
+  const index = log.findIndex((e) => String(e && e.id) === String(entry.id));
+  if (index === -1) {
+    log.push(entry);
+    if (log.length > 200) socket.latest.diceLog = log.slice(-200);
+  } else {
+    log[index] = entry;
+  }
+  const player = socket.latest.players[entry.playerId];
+  if (player) player.lastRoll = entry;
+}
+
+function applyTrayUpdate(socket, playerId, tray) {
+  if (!socket.latest || !Array.isArray(tray)) return;
+  const player = socket.latest.players[playerId];
+  if (player) player.tray = tray.slice();
+}
+
 function connectClient() {
   return new Promise((resolve, reject) => {
     // reconnection:false, чтобы отключение по удалению было детерминированным
-    const socket = io(`http://localhost:${PORT}`, { reconnection: false });
+    const socket = io(`http://localhost:${PORT}`, { reconnection: false, auth: { diceEvents: true } });
     socket.latest = null;
     socket.on('state', (s) => { socket.latest = s; });
     socket.on('state:full', (s) => { socket.latest = s; });
+    socket.on('dice:updated', (payload) => applyDiceUpdate(socket, payload && payload.entry));
+    socket.on('dice:updated:full', (payload) => applyDiceUpdate(socket, payload && payload.entry));
+    socket.on('tray:updated', (payload) => applyTrayUpdate(socket, payload && payload.playerId, payload && payload.tray));
     socket.on('connect', () => resolve(socket));
     socket.on('connect_error', reject);
   });

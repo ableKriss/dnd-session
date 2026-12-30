@@ -533,7 +533,10 @@ function stopStream() {
 // Очень маленький шанс, что результат броска скрывается от игроков («не скажу»).
 // Реальное значение видит только ДМ.
 // Шанс, что результат броска скрывается от игроков («не скажу»). Реальное значение видит только ДМ.
-const SECRET_ROLL_CHANCE = 0.03;
+const configuredSecretRollChance = Number(process.env.SECRET_ROLL_CHANCE);
+const SECRET_ROLL_CHANCE = process.env.SECRET_ROLL_CHANCE && Number.isFinite(configuredSecretRollChance)
+  ? Math.min(1, Math.max(0, configuredSecretRollChance))
+  : 0.03;
 
 // Маскировка скрытого броска для игроков: реальные значения не покидают сервер
 function maskHiddenEntry(e) {
@@ -557,7 +560,7 @@ function stateFor(playerId) {
   return { ...state, players, diceLog: state.diceLog.map(maskHiddenEntry) };
 }
 
-function broadcast(exceptSocketId = null) {
+function syncSocketRooms() {
   for (const socket of io.sockets.sockets.values()) {
     if (!socketHasValidPlayer(socket)) {
       if (socket.data.accountId || socket.data.playerId || socket.data.sessionHash) {
@@ -572,11 +575,51 @@ function broadcast(exceptSocketId = null) {
     if (socket.data.playerId === state.dmId) socket.join('dm');
     else socket.leave('dm');
   }
+}
+
+function broadcast(exceptSocketId = null) {
+  syncSocketRooms();
   // Неавторизованные сокеты не получают состояние сессии.
   const playerEmitter = exceptSocketId ? io.to('players').except(exceptSocketId) : io.to('players');
   const dmEmitter = exceptSocketId ? io.to('dm').except(exceptSocketId) : io.to('dm');
   playerEmitter.emit('state', stateFor(null));
   dmEmitter.emit('state:full', state);
+  saveState();
+}
+
+function emitFullStateToSocket(socket) {
+  const isDm = socket.data.playerId === state.dmId;
+  socket.emit(isDm ? 'state:full' : 'state', isDm ? state : stateFor(socket.data.playerId));
+}
+
+function broadcastDiceEntry(entry) {
+  syncSocketRooms();
+  const playerEntry = maskHiddenEntry(entry);
+  for (const socket of io.sockets.sockets.values()) {
+    if (!socket.data.accountId || !socket.data.playerId) continue;
+    const isDm = socket.data.playerId === state.dmId;
+    if (socket.data.diceEvents) {
+      // Новые клиенты получают только результат; полные скрытые значения — только ДМ.
+      socket.emit(isDm ? 'dice:updated:full' : 'dice:updated', { entry: isDm ? entry : playerEntry });
+    } else {
+      // Обратная совместимость со вкладками, которые ещё не обновили клиент.
+      emitFullStateToSocket(socket);
+    }
+  }
+  saveState();
+}
+
+function broadcastTrayUpdate(player) {
+  syncSocketRooms();
+  const tray = player.tray.slice();
+  for (const socket of io.sockets.sockets.values()) {
+    if (!socket.data.accountId || !socket.data.playerId) continue;
+    if (socket.data.diceEvents) {
+      socket.emit('tray:updated', { playerId: player.id, tray });
+    } else {
+      emitFullStateToSocket(socket);
+    }
+  }
   saveState();
 }
 
@@ -620,6 +663,7 @@ function enqueueAuthOperation(task) {
 }
 
 io.on('connection', (socket) => {
+  socket.data.diceEvents = Boolean(socket.handshake.auth && socket.handshake.auth.diceEvents);
   const publicEvents = new Set(['auth:register', 'auth:login', 'auth:resume', 'auth:logout', 'player:join']);
   socket.use((packet, next) => {
     const event = packet[0];
@@ -902,7 +946,7 @@ io.on('connection', (socket) => {
     state.diceLog.push(entry);
     if (state.diceLog.length > 200) state.diceLog = state.diceLog.slice(-200);
     player.lastRoll = entry;
-    broadcast();
+    broadcastDiceEntry(entry);
     cb && cb({ ok: true, entry: socket.data.playerId === state.dmId ? entry : maskHiddenEntry(entry) });
   });
 
@@ -942,7 +986,7 @@ io.on('connection', (socket) => {
     }
 
     entry.applied = { statKey, base: group.total, mod, total, at: Date.now() };
-    broadcast();
+    broadcastDiceEntry(entry);
     cb && cb({ ok: true, applied: entry.applied });
   });
 
@@ -1071,7 +1115,7 @@ io.on('connection', (socket) => {
     const player = state.players[socket.data.playerId];
     if (!player) return cb && cb({ ok: false, error: 'Вы не подключены' });
     if (data && Array.isArray(data.dice)) player.tray = sanitizeTray(data.dice);
-    broadcast();
+    broadcastTrayUpdate(player);
     cb && cb({ ok: true, tray: player.tray });
   });
 
