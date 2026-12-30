@@ -74,10 +74,6 @@ header {
   cursor: pointer;
   margin-left: auto;
 }
-#connStatus { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: #9a92b8; }
-.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-.dot.on { background: #4ade80; }
-.dot.off { background: #f87171; }
 
 /* --- Layout: игроки | кубики | история --- */
 main {
@@ -573,7 +569,6 @@ button.btn-close:hover { background: #ef4444; }
 }
 
 /* --- Маркеры на карте --- */
-.save-card { width: 420px; }
 .marker-card { width: 320px; }
 .marker-label { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: #9a92b8; }
 .marker-colors { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

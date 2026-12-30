@@ -1130,56 +1130,6 @@ io.on('connection', (socket) => {
     cb && cb({ ok: true });
   });
 
-  // Хост может экспортировать полное состояние сессии в JSON-файл
-  socket.on('host:exportSave', (data, cb) => {
-    if (!isHostSocket(socket)) {
-      return cb && cb({ ok: false, error: 'Только хост может экспортировать сохранение' });
-    }
-    cb && cb({ ok: true, data: state });
-  });
-
-  // Хост может загрузить сохранение сессии из JSON-файла — это заменит текущее состояние
-  socket.on('host:importSave', (data, cb) => {
-    if (!isHostSocket(socket)) {
-      return cb && cb({ ok: false, error: 'Только хост может загружать сохранение' });
-    }
-    try {
-      const raw = data && data.data;
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        return cb && cb({ ok: false, error: 'Некорректный файл сохранения' });
-      }
-      const hostAccount = authStore.findById(state.hostAccountId);
-      if (!hostAccount || !hostAccount.playerId) {
-        return cb && cb({ ok: false, error: 'Хост-аккаунт не найден; импорт сохранения запрещён' });
-      }
-      const imported = sanitizeState(raw);
-      const hostPlayer = imported.players[hostAccount.playerId];
-      if (!hostPlayer) {
-        return cb && cb({ ok: false, error: 'В файле нет персонажа хост-аккаунта' });
-      }
-      // accountId из файла не доверяем: связи восстанавливаем только из локального AuthStore.
-      for (const player of Object.values(imported.players)) player.accountId = null;
-      for (const account of authStore.listAccounts()) {
-        const player = imported.players[account.playerId];
-        if (player) player.accountId = account.id;
-      }
-      imported.hostAccountId = hostAccount.id;
-      imported.hostId = hostAccount.playerId;
-      hostPlayer.accountId = hostAccount.id;
-      state = imported;
-      reconcileAccountState();
-      saveState();
-      Promise.all([authStore.flush(), flushStateSave()])
-        .then(() => {
-          broadcast();
-          cb && cb({ ok: true });
-        })
-        .catch((e) => cb && cb({ ok: false, error: e.message || 'Не удалось сохранить импорт' }));
-    } catch {
-      cb && cb({ ok: false, error: 'Некорректный файл сохранения' });
-    }
-  });
-
   socket.on('disconnect', () => {
     console.log(`[sock] disconnect ${socket.data.playerId || socket.id} ${new Date().toISOString()}`); // ВРЕМЕННАЯ ДИАГНОСТИКА
     if (socket.id === streamState.broadcasterSocketId) {

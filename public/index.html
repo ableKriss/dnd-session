@@ -39,12 +39,9 @@
       <nav class="header-nav">
         <button id="openEventLog" class="secondary">📖 Лог событий</button>
         <button id="openNotes" class="secondary">📝 Заметки</button>
-        <button id="openSaveModal" class="secondary" hidden>💾 Сохранение</button>
         <button id="openStreamModal" class="secondary">📺 Стрим карты</button>
-        <button id="logoutButton" class="secondary" hidden>Выйти</button>
       </nav>
       <div id="meChip" title="Мой профиль"></div>
-      <div id="connStatus"><span class="dot off"></span><span id="connText">offline</span></div>
     </header>
     <main>
       <section>
@@ -215,18 +212,6 @@
       <video id="localStreamVideo" autoplay muted playsinline hidden></video>
       <video id="remoteStreamVideo" autoplay playsinline hidden></video>
       <div class="stream-full-label">📺 Стрим карты</div>
-    </div>
-  </div>
-
-  <div id="saveModal" class="modal" hidden>
-    <div class="modal-card save-card">
-      <button class="modal-close" id="saveClose">×</button>
-      <h2>💾 Сохранение сессии</h2>
-      <p class="empty">Скачайте текущую сессию в JSON-файл или загрузите сохранение с другого устройства. Доступно только хосту; импорт заменит текущую сессию.</p>
-      <input type="file" id="saveFileInput" accept=".json,application/json" />
-      <div id="saveError" class="error"></div>
-      <button id="exportSave" class="secondary">Скачать сохранение</button>
-      <button id="importSave">Загрузить сохранение</button>
     </div>
   </div>
 

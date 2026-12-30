@@ -46,11 +46,6 @@ function me() { return state && state.players[myId]; }
 function isDm() { return state && state.dmId === myId; }
 function isHost() { return state && state.hostId === myId; }
 
-function setConn(on) {
-  $('#connStatus .dot').className = 'dot ' + (on ? 'on' : 'off');
-  $('#connText').textContent = on ? 'онлайн' : 'offline';
-}
-
 function avatarHtml(p, big) {
   const cls = big ? 'avatar big' : 'avatar';
   if (p.avatar) return `<div class="${cls}"><img src="${esc(p.avatar)}" alt="" /></div>`;
@@ -174,10 +169,9 @@ function render() {
 function renderMe() {
   const p = me();
   $('#meChip').innerHTML = p
-    ? `${avatarHtml(p)}<span>${esc(p.name)}</span>`
+    ? `<span>${esc(p.name)}</span>${avatarHtml(p)}`
     : '<span>Нет профиля</span>';
   $('#meChip').onclick = () => p && openModal(myId);
-  $('#openSaveModal').hidden = !isHost();
   updateStreamUI();
 }
 
@@ -1100,6 +1094,7 @@ function openModal(playerId, keepEditing) {
         <label>Имя <input id="editName" maxlength="40" value="${esc(p.name)}" /></label>
         <label>Персонаж <input id="editCharacter" maxlength="40" value="${esc(p.characterName)}" /></label>
         <button id="saveProfile">Сохранить профиль</button>
+        <button id="profileLogout" class="danger">Выйти из аккаунта</button>
       </div>
     </section>` : ''}
 
@@ -1185,6 +1180,7 @@ function bindModal(p, canEditLore) {
         }
       });
     };
+    $('#profileLogout').onclick = logoutFromAccount;
   }
 
   // Статы (стандартные и дополнительные) доступны для редактирования только ДМ
@@ -1648,63 +1644,6 @@ socket.on('stream:ice', async ({ from, candidate }) => {
   } else {
     if (!pendingIce.has(from)) pendingIce.set(from, []);
     pendingIce.get(from).push(candidate);
-  }
-});
-
-/* ---------- Загрузка сохранения хостом ---------- */
-
-$('#openSaveModal').addEventListener('click', () => {
-  if (!isHost()) return;
-  $('#saveFileInput').value = '';
-  $('#saveError').textContent = '';
-  openModalAnimated($('#saveModal'));
-});
-$('#saveClose').addEventListener('click', () => closeModalAnimated($('#saveModal')));
-$('#saveModal').addEventListener('click', (e) => {
-  if (e.target.id === 'saveModal') closeModalAnimated($('#saveModal'));
-});
-$('#exportSave').addEventListener('click', () => {
-  if (!isHost()) return;
-  socket.emit('host:exportSave', {}, (res) => {
-    if (!res.ok) {
-      $('#saveError').textContent = res.error || 'Не удалось экспортировать сохранение';
-      return;
-    }
-    const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `dnd-session-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    $('#saveError').textContent = '';
-  });
-});
-$('#importSave').addEventListener('click', async () => {
-  if (!isHost()) return;
-  const file = $('#saveFileInput').files[0];
-  if (!file) {
-    $('#saveError').textContent = 'Выберите JSON-файл сохранения';
-    return;
-  }
-  if (file.size > 9 * 1024 * 1024) {
-    $('#saveError').textContent = 'Файл слишком большой (максимум 9 МБ)';
-    return;
-  }
-  try {
-    const data = JSON.parse(await file.text());
-    socket.emit('host:importSave', { data }, (res) => {
-      if (res.ok) {
-        $('#saveError').textContent = '';
-        closeModalAnimated($('#saveModal'));
-      } else {
-        $('#saveError').textContent = res.error || 'Не удалось загрузить сохранение';
-      }
-    });
-  } catch {
-    $('#saveError').textContent = 'Файл не является корректным JSON';
   }
 });
 
@@ -2745,13 +2684,11 @@ let authMode = 'login';
 function showJoin() {
   $('#joinScreen').hidden = false;
   $('#app').hidden = true;
-  $('#logoutButton').hidden = true;
 }
 
 function showApp() {
   $('#joinScreen').hidden = true;
   $('#app').hidden = false;
-  $('#logoutButton').hidden = false;
 }
 
 function setAuthMode(mode) {
@@ -2830,21 +2767,20 @@ function resumeAuth() {
   });
 }
 
-$('#logoutButton').addEventListener('click', () => {
+function logoutFromAccount() {
   const token = localStorage.getItem('dndAuthToken');
+  closeModal();
   // Локальный выход не должен зависеть от callback disconnected-сокета.
   localStorage.removeItem('dndAuthToken');
   myId = null;
   state = null;
   showJoin();
   socket.emit('auth:logout', { token }, () => {});
-});
+}
 
 socket.on('connect', () => {
-  setConn(true);
   resumeAuth();
 });
-socket.on('disconnect', () => setConn(false));
 socket.on('auth:required', () => {
   localStorage.removeItem('dndAuthToken');
   myId = null;

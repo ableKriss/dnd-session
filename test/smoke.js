@@ -534,20 +534,7 @@ async function waitState(socket, pred, timeout = 3000) {
   console.log('✓ Logout отзывает все сокеты с одним токеном и оба отправленных токена');
   console.log('✓ Хост удаляет игрока, а при перезаходе он автоматически восстанавливается');
 
-  // Загрузка сохранения из файла: только хост, состояние синхронизируется
-  const noImport = await emit(B2, 'host:importSave', { data: {} });
-  assert(!noImport.ok, 'не-хост не может загружать сохранение');
   await waitState(A, (s) => s.players.B.removed === false);
-  const importRes = await emit(A, 'host:importSave', { data: A.latest });
-  assert(importRes.ok, 'хост загрузил сохранение из файла');
-  await waitState(B2, (s) => s.players.B.lore === 'Обновлено ДМ');
-  console.log('✓ Хост загружает сохранение из файла');
-
-  const noExport = await emit(B2, 'host:exportSave', {});
-  assert(!noExport.ok, 'не-хост не может экспортировать сохранение');
-  const exportRes = await emit(A, 'host:exportSave', {});
-  assert(exportRes.ok && exportRes.data.players.B.lore === 'Обновлено ДМ', 'хост экспортировал полное сохранение');
-  console.log('✓ Хост скачивает сохранение в файл');
 
   // Отключение → offline
   B2.disconnect();
@@ -609,7 +596,7 @@ async function waitState(socket, pred, timeout = 3000) {
   assert(recoveredHost.ok && recoveredHost.playerId && recoveredHost.state.hostId === recoveredHost.playerId, 'hostId пересчитывается после создания хост-персонажа');
   assert(recoveredHost.state.players[recoveredHost.playerId].accountId === recoveredHost.state.hostAccountId, 'новый хост-персонаж привязан к аккаунту');
   assert(recoveredHost.state.players.B.online === false, 'сохранённые online-флаги сбрасываются при перезапуске');
-  assert((await emit(recoverySocket, 'host:exportSave', {})).ok, 'восстановленный хост сохраняет права');
+  assert((await emit(recoverySocket, 'player:remove', { playerId: 'B' })).ok, 'восстановленный хост сохраняет права');
   recoverySocket.disconnect();
   console.log('✓ Хост-аккаунт восстанавливает отсутствующего персонажа');
 
