@@ -47,31 +47,43 @@ class AuthStore {
     this.data = this.loadData();
     this.hostConfig = this.loadHostConfig();
     this.registrationQueue = Promise.resolve();
+    this.db = null;
+    this.writeQueue = Promise.resolve();
+    this.writeError = null;
+  }
+
+  parseData(raw) {
+    const source = raw && typeof raw === 'object' ? raw : {};
+    const accounts = (Array.isArray(source.accounts) ? source.accounts : [])
+      .filter((a) => a && typeof a.id === 'string' && typeof a.login === 'string' && typeof a.passwordHash === 'string')
+      .map((a) => {
+        const login = cleanLogin(a.login);
+        return {
+          id: a.id.slice(0, 100),
+          login,
+          loginNormalized: normalizeLogin(login),
+          passwordHash: a.passwordHash.slice(0, 500),
+          playerId: typeof a.playerId === 'string' ? a.playerId.slice(0, 100) : null,
+        };
+      });
+    const sessions = {};
+    const rawSessions = source.sessions && typeof source.sessions === 'object' && !Array.isArray(source.sessions) ? source.sessions : {};
+    for (const [key, value] of Object.entries(rawSessions)) {
+      if (/^[a-f0-9]{64}$/.test(key) && value && typeof value.accountId === 'string' && Number.isFinite(value.expiresAt)) {
+        sessions[key] = { accountId: value.accountId.slice(0, 100), expiresAt: value.expiresAt };
+      }
+    }
+    return { accounts, sessions };
+  }
+
+  parseHostConfig(raw) {
+    const source = raw && typeof raw === 'object' ? raw : {};
+    return { hostLogin: cleanLogin(source.hostLogin) };
   }
 
   loadData() {
     try {
-      const raw = JSON.parse(fs.readFileSync(this.accountsFile, 'utf8'));
-      const accounts = (Array.isArray(raw.accounts) ? raw.accounts : [])
-        .filter((a) => a && typeof a.id === 'string' && typeof a.login === 'string' && typeof a.passwordHash === 'string')
-        .map((a) => {
-          const login = cleanLogin(a.login);
-          return {
-            id: a.id.slice(0, 100),
-            login,
-            loginNormalized: normalizeLogin(login),
-            passwordHash: a.passwordHash.slice(0, 500),
-            playerId: typeof a.playerId === 'string' ? a.playerId.slice(0, 100) : null,
-          };
-        });
-      const sessions = {};
-      const rawSessions = raw.sessions && typeof raw.sessions === 'object' && !Array.isArray(raw.sessions) ? raw.sessions : {};
-      for (const [key, value] of Object.entries(rawSessions)) {
-        if (/^[a-f0-9]{64}$/.test(key) && value && typeof value.accountId === 'string' && Number.isFinite(value.expiresAt)) {
-          sessions[key] = { accountId: value.accountId.slice(0, 100), expiresAt: value.expiresAt };
-        }
-      }
-      return { accounts, sessions };
+      return this.parseData(JSON.parse(fs.readFileSync(this.accountsFile, 'utf8')));
     } catch (e) {
       if (e.code === 'ENOENT') return { accounts: [], sessions: {} };
       throw new Error(`Не удалось прочитать аккаунты: ${e.message}`);
@@ -80,23 +92,87 @@ class AuthStore {
 
   loadHostConfig() {
     try {
-      const raw = JSON.parse(fs.readFileSync(this.hostConfigFile, 'utf8'));
-      return { hostLogin: cleanLogin(raw && raw.hostLogin) };
+      return this.parseHostConfig(JSON.parse(fs.readFileSync(this.hostConfigFile, 'utf8')));
     } catch (e) {
       if (e.code === 'ENOENT') return { hostLogin: '' };
       throw new Error(`Не удалось прочитать хост-конфиг: ${e.message}`);
     }
   }
 
+  // Загружает общий JSONB-документ из PostgreSQL. Если строки ещё нет,
+  // текущие локальные данные переносятся в БД автоматически.
+  async init(db) {
+    if (!db) return false;
+    await db.query(`CREATE TABLE IF NOT EXISTS auth_state (
+      id INTEGER PRIMARY KEY,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+    const result = await db.query('SELECT data FROM auth_state WHERE id = 1');
+    if (result.rows.length) {
+      const raw = typeof result.rows[0].data === 'string' ? JSON.parse(result.rows[0].data) : result.rows[0].data;
+      this.data = this.parseData(raw);
+      this.hostConfig = this.parseHostConfig(raw);
+    }
+    this.db = db;
+    if (!result.rows.length) await this.persist();
+    return true;
+  }
+
+  persist() {
+    if (!this.db) return Promise.resolve();
+    const snapshot = JSON.stringify({
+      accounts: this.data.accounts,
+      sessions: this.data.sessions,
+      hostLogin: this.hostConfig.hostLogin,
+    });
+    const run = async () => {
+      await this.db.query(
+        `INSERT INTO auth_state (id, data, updated_at) VALUES (1, $1::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        [snapshot]
+      );
+    };
+    const result = this.writeQueue.then(run, run);
+    // Ошибка сохраняется для flush(), а обработанный chain не даёт unhandled rejection.
+    this.writeQueue = result.catch((e) => {
+      this.writeError = e;
+      console.error(`Не удалось сохранить auth в PostgreSQL: ${e.message}`);
+    });
+    return result;
+  }
+
+  async flush() {
+    await this.writeQueue;
+    if (this.writeError) {
+      const error = this.writeError;
+      this.writeError = null;
+      throw error;
+    }
+  }
+
+  queueSave() {
+    try {
+      const result = this.saveData();
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch (e) {
+      console.error(`Не удалось сохранить auth: ${e.message}`);
+    }
+  }
+
   saveData() {
+    if (this.db) return this.persist();
     fs.mkdirSync(path.dirname(this.accountsFile), { recursive: true });
     fs.writeFileSync(this.accountsFile, JSON.stringify(this.data, null, 2));
+    return Promise.resolve();
   }
 
   saveHostConfig() {
+    if (this.db) return this.persist();
     fs.mkdirSync(path.dirname(this.hostConfigFile), { recursive: true });
     // В Git попадает только логин, никогда пароль, хеш или токен сессии.
     fs.writeFileSync(this.hostConfigFile, JSON.stringify({ hostLogin: this.hostConfig.hostLogin }, null, 2));
+    return Promise.resolve();
   }
 
   listAccounts() {
@@ -130,7 +206,14 @@ class AuthStore {
       if (this.findByLogin(clean)) throw makeError('LOGIN_TAKEN', 'Такой логин уже зарегистрирован');
       const account = { id: crypto.randomUUID(), login: clean, loginNormalized: normalized, passwordHash, playerId: null };
       this.data.accounts.push(account);
-      this.saveData();
+      try {
+        this.saveData();
+        await this.flush();
+      } catch (e) {
+        const index = this.data.accounts.indexOf(account);
+        if (index !== -1) this.data.accounts.splice(index, 1);
+        throw e;
+      }
       return { account, isFirst };
     };
     const result = this.registrationQueue.then(run, run);
@@ -152,7 +235,7 @@ class AuthStore {
       accountId,
       expiresAt: Date.now() + SESSION_TTL_MS,
     };
-    this.saveData();
+    this.queueSave();
     return token;
   }
 
@@ -165,7 +248,7 @@ class AuthStore {
     if (!session || session.accountId !== accountId) return false;
     if (!Number.isFinite(session.expiresAt) || session.expiresAt <= Date.now()) {
       delete this.data.sessions[sessionHash];
-      this.saveData();
+      this.queueSave();
       return false;
     }
     return true;
@@ -179,7 +262,7 @@ class AuthStore {
     const account = this.findById(session.accountId);
     if (!account || !Number.isFinite(session.expiresAt) || session.expiresAt <= Date.now()) {
       delete this.data.sessions[key];
-      this.saveData();
+      this.queueSave();
       return null;
     }
     return account;

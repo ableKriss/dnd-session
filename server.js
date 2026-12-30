@@ -5,13 +5,16 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { Server } = require('socket.io');
 const MapGen = require('./public/mapgen.js');
+const { Pool } = require('pg');
 const { AuthStore, normalizeLogin } = require('./auth');
 
 const PORT = process.env.PORT || 3000;
 const SAVE_FILE = process.env.SAVE_FILE || path.join(__dirname, 'data', 'session.json');
 const AUTH_FILE = process.env.AUTH_FILE || path.join(__dirname, 'data', 'accounts.json');
 const HOST_CONFIG_FILE = process.env.HOST_CONFIG_FILE || path.join(__dirname, 'host-account.json');
+const DATABASE_URL = process.env.DATABASE_URL || '';
 const authStore = new AuthStore({ accountsFile: AUTH_FILE, hostConfigFile: HOST_CONFIG_FILE });
+let dbPool = null;
 
 // Стандартные статы по шаблону заказчика: значение X и модификатор Y к броскам
 const STANDARD_STATS = ['strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 'charisma'];
@@ -242,15 +245,41 @@ function loadState() {
 }
 
 let state = loadState();
-// После перезапуска нет живых сокетов: сохранённый online не должен блокировать миграцию.
-for (const player of Object.values(state.players)) player.online = false;
-reconcileAccountState();
 
-// Сохранение сессии в файл с задержкой (debounce), чтобы не дергать диск на каждое событие
+// PostgreSQL используется, только если явно задана DATABASE_URL.
+// Локальный JSON остаётся fallback для разработки и тестов.
 let saveTimer = null;
+let stateWriteQueue = Promise.resolve();
+let stateWriteError = null;
+
+async function writeStateSnapshot(snapshot) {
+  if (!dbPool) return;
+  await dbPool.query(
+    `INSERT INTO session_state (id, data, updated_at) VALUES (1, $1::jsonb, NOW())
+     ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+    [snapshot]
+  );
+}
+
+function queueStateSave() {
+  if (!dbPool) return Promise.resolve();
+  const snapshot = JSON.stringify(state);
+  const run = async () => writeStateSnapshot(snapshot);
+  const result = stateWriteQueue.then(run, run);
+  stateWriteQueue = result.catch((e) => {
+    stateWriteError = e;
+    console.error(`Не удалось сохранить сессию в PostgreSQL: ${e.message}`);
+  });
+  return result;
+}
+
 function saveState() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
+    if (dbPool) {
+      queueStateSave();
+      return;
+    }
     try {
       fs.mkdirSync(path.dirname(SAVE_FILE), { recursive: true });
       fs.writeFileSync(SAVE_FILE, JSON.stringify(state, null, 2));
@@ -258,6 +287,67 @@ function saveState() {
       console.error('Не удалось сохранить сессию:', e.message);
     }
   }, 300);
+}
+
+async function flushStateSave() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (dbPool) {
+    // Запрашиваем текущий snapshot даже если debounce ещё не сработал.
+    const pending = queueStateSave();
+    await pending.catch(() => {});
+  }
+  await stateWriteQueue;
+  if (!dbPool) {
+    try {
+      fs.mkdirSync(path.dirname(SAVE_FILE), { recursive: true });
+      fs.writeFileSync(SAVE_FILE, JSON.stringify(state, null, 2));
+    } catch (e) {
+      console.error('Не удалось сохранить сессию:', e.message);
+    }
+    return;
+  }
+  if (stateWriteError) {
+    const error = stateWriteError;
+    stateWriteError = null;
+    throw error;
+  }
+}
+
+async function initDb() {
+  if (!DATABASE_URL) return;
+  const isSupabase = DATABASE_URL.includes('supabase.com') || DATABASE_URL.includes('supabase.co');
+  const useSsl = process.env.DB_SSL === 'true' || process.env.DB_SSL === '1' || isSupabase;
+  const pool = new Pool({
+    connectionString: DATABASE_URL,
+    connectionTimeoutMillis: Number(process.env.DB_CONNECT_TIMEOUT_MS) || 5000,
+    ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+  });
+  pool.on('error', (e) => console.error(`Ошибка PostgreSQL pool: ${e.message}`));
+  try {
+    await pool.query(`CREATE TABLE IF NOT EXISTS session_state (
+      id INTEGER PRIMARY KEY,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+    const result = await pool.query('SELECT data FROM session_state WHERE id = 1');
+    dbPool = pool;
+    if (result.rows.length) {
+      const raw = typeof result.rows[0].data === 'string' ? JSON.parse(result.rows[0].data) : result.rows[0].data;
+      state = sanitizeState(raw);
+      console.log('Игровое состояние загружено из PostgreSQL');
+    } else {
+      // Переносим локальное состояние один раз; дальше DB является источником истины.
+      await writeStateSnapshot(JSON.stringify(state));
+      console.log('Начальное состояние сохранено в PostgreSQL');
+    }
+    await authStore.init(pool);
+    console.log('PostgreSQL подключена');
+  } catch (e) {
+    if (dbPool === pool) dbPool = null;
+    await pool.end().catch(() => {});
+    throw e;
+  }
 }
 
 // playerId -> Set<socket.id> (один игрок может быть открыт в нескольких вкладках)
@@ -518,6 +608,15 @@ function rollGroup(notation) {
   return { expression: notation, count: parsed.count, sides: parsed.sides, mod: parsed.mod, rolls, total: sum + parsed.mod };
 }
 
+// Авторизационные операции сериализуем вместе с их DB-записями.
+// Это сохраняет инвариант isFirst и не даёт параллельным входам перезаписывать state.
+let authOperationQueue = Promise.resolve();
+function enqueueAuthOperation(task) {
+  const result = authOperationQueue.then(task, task);
+  authOperationQueue = result.catch(() => {});
+  return result;
+}
+
 io.on('connection', (socket) => {
   console.log(`[sock] connect ${socket.id} ${new Date().toISOString()}`); // ВРЕМЕННАЯ ДИАГНОСТИКА
   const publicEvents = new Set(['auth:register', 'auth:login', 'auth:resume', 'auth:logout', 'player:join']);
@@ -571,93 +670,109 @@ io.on('connection', (socket) => {
     if (!data || !data.to || !data.candidate) return;
     io.to(data.to).emit('stream:ice', { from: socket.id, candidate: data.candidate });
   });
-  socket.on('auth:register', async (data, cb) => {
-    try {
-      clearInvalidSocketAuth(socket);
-      if (socket.data.accountId) return cb && cb({ ok: false, error: 'Вы уже вошли в аккаунт' });
-      const login = String((data && data.login) ?? '').trim();
-      const password = String((data && data.password) ?? '');
-      const noAccounts = authStore.listAccounts().length === 0;
-      if (noAccounts && authStore.hostLogin && normalizeLogin(login) !== normalizeLogin(authStore.hostLogin)) {
-        return cb && cb({ ok: false, error: `Сначала зарегистрируйте хост-аккаунт «${authStore.hostLogin}»` });
-      }
-      const { account, isFirst } = await authStore.register(login, password);
-      if (isFirst) {
-        state.hostAccountId = account.id;
-        try { authStore.setHostLogin(account.login); } catch (e) {
-          console.error('Не удалось сохранить хост-конфиг:', e.message);
+  socket.on('auth:register', (data, cb) => {
+    enqueueAuthOperation(async () => {
+      try {
+        clearInvalidSocketAuth(socket);
+        if (socket.data.accountId) return cb && cb({ ok: false, error: 'Вы уже вошли в аккаунт' });
+        const login = String((data && data.login) ?? '').trim();
+        const password = String((data && data.password) ?? '');
+        const noAccounts = authStore.listAccounts().length === 0;
+        if (noAccounts && authStore.hostLogin && normalizeLogin(login) !== normalizeLogin(authStore.hostLogin)) {
+          return cb && cb({ ok: false, error: `Сначала зарегистрируйте хост-аккаунт «${authStore.hostLogin}»` });
         }
-        const legacyHost = state.hostId ? state.players[state.hostId] : null;
-        if (legacyHost && (!legacyHost.accountId || !authStore.findById(legacyHost.accountId))) {
-          legacyHost.accountId = account.id;
-          account.playerId = legacyHost.id;
-          authStore.saveData();
+        const { account, isFirst } = await authStore.register(login, password);
+        if (isFirst) {
+          state.hostAccountId = account.id;
+          try { authStore.setHostLogin(account.login); } catch (e) {
+            console.error('Не удалось сохранить хост-конфиг:', e.message);
+          }
+          const legacyHost = state.hostId ? state.players[state.hostId] : null;
+          if (legacyHost && (!legacyHost.accountId || !authStore.findById(legacyHost.accountId))) {
+            legacyHost.accountId = account.id;
+            account.playerId = legacyHost.id;
+            authStore.saveData();
+          } else {
+            createPlayer(account, data);
+          }
+          state.hostId = account.playerId;
+          if (!state.dmId) state.dmId = account.playerId;
         } else {
           createPlayer(account, data);
         }
-        state.hostId = account.playerId;
-        if (!state.dmId) state.dmId = account.playerId;
-      } else {
-        createPlayer(account, data);
+        reconcileAccountState();
+        const token = authStore.createSession(account.id);
+        const player = attachSocketToAccount(socket, account, token);
+        await authStore.flush();
+        cb && cb(authPayload(account, player, token));
+        broadcast(socket.id);
+      } catch (e) {
+        cb && cb({ ok: false, error: e.message || 'Не удалось зарегистрироваться' });
       }
-      reconcileAccountState();
-      const token = authStore.createSession(account.id);
-      const player = attachSocketToAccount(socket, account, token);
-      cb && cb(authPayload(account, player, token));
-      broadcast(socket.id);
-    } catch (e) {
-      cb && cb({ ok: false, error: e.message || 'Не удалось зарегистрироваться' });
-    }
+    });
   });
 
-  socket.on('auth:login', async (data, cb) => {
-    try {
-      clearInvalidSocketAuth(socket);
-      if (socket.data.accountId) return cb && cb({ ok: false, error: 'Вы уже вошли в аккаунт' });
-      const account = await authStore.verify(String((data && data.login) ?? ''), String((data && data.password) ?? ''));
-      if (!account) return cb && cb({ ok: false, error: 'Неверный логин или пароль' });
-      const token = authStore.createSession(account.id);
-      const player = attachSocketToAccount(socket, account, token);
-      cb && cb(authPayload(account, player, token));
-      broadcast(socket.id);
-    } catch (e) {
-      cb && cb({ ok: false, error: e.message || 'Не удалось войти' });
-    }
+  socket.on('auth:login', (data, cb) => {
+    enqueueAuthOperation(async () => {
+      try {
+        clearInvalidSocketAuth(socket);
+        if (socket.data.accountId) return cb && cb({ ok: false, error: 'Вы уже вошли в аккаунт' });
+        const account = await authStore.verify(String((data && data.login) ?? ''), String((data && data.password) ?? ''));
+        if (!account) return cb && cb({ ok: false, error: 'Неверный логин или пароль' });
+        const token = authStore.createSession(account.id);
+        const player = attachSocketToAccount(socket, account, token);
+        await authStore.flush();
+        cb && cb(authPayload(account, player, token));
+        broadcast(socket.id);
+      } catch (e) {
+        cb && cb({ ok: false, error: e.message || 'Не удалось войти' });
+      }
+    });
   });
 
   socket.on('auth:resume', (data, cb) => {
-    clearInvalidSocketAuth(socket);
-    const token = data && data.token;
-    const account = authStore.accountForToken(token);
-    if (!account) return cb && cb({ ok: false, error: 'Сессия истекла, войдите снова' });
-    try {
-      const player = attachSocketToAccount(socket, account, token);
-      cb && cb(authPayload(account, player, token));
-      broadcast(socket.id);
-    } catch (e) {
-      cb && cb({ ok: false, error: e.message || 'Не удалось восстановить сессию' });
-    }
+    enqueueAuthOperation(async () => {
+      try {
+        clearInvalidSocketAuth(socket);
+        const token = data && data.token;
+        const account = authStore.accountForToken(token);
+        if (!account) return cb && cb({ ok: false, error: 'Сессия истекла, войдите снова' });
+        const player = attachSocketToAccount(socket, account, token);
+        await authStore.flush();
+        cb && cb(authPayload(account, player, token));
+        broadcast(socket.id);
+      } catch (e) {
+        cb && cb({ ok: false, error: e.message || 'Не удалось восстановить сессию' });
+      }
+    });
   });
 
   socket.on('auth:logout', (data, cb) => {
-    const sessionHashes = new Set();
-    if (socket.data.sessionHash) sessionHashes.add(socket.data.sessionHash);
-    if (data && typeof data.token === 'string' && data.token) {
-      sessionHashes.add(authStore.sessionHash(data.token));
-    }
-    for (const sessionHash of sessionHashes) {
-      authStore.removeSessionHash(sessionHash);
-      for (const other of io.sockets.sockets.values()) {
-        if (other.id !== socket.id && other.data.sessionHash === sessionHash) {
-          other.emit('auth:required', { error: 'Сессия завершена, войдите снова' });
-          detachSocketFromAccount(other);
-          other.disconnect(true);
+    enqueueAuthOperation(async () => {
+      try {
+        const sessionHashes = new Set();
+        if (socket.data.sessionHash) sessionHashes.add(socket.data.sessionHash);
+        if (data && typeof data.token === 'string' && data.token) {
+          sessionHashes.add(authStore.sessionHash(data.token));
         }
+        for (const sessionHash of sessionHashes) authStore.removeSessionHash(sessionHash);
+        await authStore.flush();
+        for (const sessionHash of sessionHashes) {
+          for (const other of io.sockets.sockets.values()) {
+            if (other.id !== socket.id && other.data.sessionHash === sessionHash) {
+              other.emit('auth:required', { error: 'Сессия завершена, войдите снова' });
+              detachSocketFromAccount(other);
+              other.disconnect(true);
+            }
+          }
+        }
+        detachSocketFromAccount(socket);
+        broadcast();
+        cb && cb({ ok: true });
+      } catch (e) {
+        cb && cb({ ok: false, error: e.message || 'Не удалось отозвать сессию' });
       }
-    }
-    detachSocketFromAccount(socket);
-    broadcast();
-    cb && cb({ ok: true });
+    });
   });
 
   // Старый открытый вход больше не используется: только регистрация или логин.
@@ -906,8 +1021,12 @@ io.on('connection', (socket) => {
     account.playerId = player.id;
     reconcileAccountState();
     authStore.saveData();
-    broadcast();
-    cb && cb({ ok: true });
+    authStore.flush()
+      .then(() => {
+        broadcast();
+        cb && cb({ ok: true });
+      })
+      .catch((e) => cb && cb({ ok: false, error: e.message || 'Не удалось сохранить привязку' }));
   });
 
   socket.on('debuff:add', (data, cb) => {
@@ -1050,8 +1169,12 @@ io.on('connection', (socket) => {
       state = imported;
       reconcileAccountState();
       saveState();
-      broadcast();
-      cb && cb({ ok: true });
+      Promise.all([authStore.flush(), flushStateSave()])
+        .then(() => {
+          broadcast();
+          cb && cb({ ok: true });
+        })
+        .catch((e) => cb && cb({ ok: false, error: e.message || 'Не удалось сохранить импорт' }));
     } catch {
       cb && cb({ ok: false, error: 'Некорректный файл сохранения' });
     }
@@ -1070,6 +1193,46 @@ io.on('connection', (socket) => {
   });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`D&D сервер запущен: http://localhost:${PORT}`);
+async function start() {
+  if (DATABASE_URL) await initDb();
+  // После перезапуска нет живых сокетов: сохранённый online не должен блокировать миграцию.
+  for (const player of Object.values(state.players)) player.online = false;
+  reconcileAccountState();
+  await authStore.flush();
+  saveState();
+  await flushStateSave();
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`D&D сервер запущен: http://localhost:${PORT}`);
+  });
+}
+
+start().catch((e) => {
+  console.error(`Не удалось инициализировать хранилище: ${e.message}`);
+  process.exitCode = 1;
 });
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const forceExit = setTimeout(() => process.exit(1), 5000);
+  forceExit.unref();
+  const results = await Promise.allSettled([authStore.flush(), flushStateSave()]);
+  let exitCode = 0;
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      exitCode = 1;
+      console.error(`Ошибка финального сохранения: ${result.reason.message}`);
+    }
+  }
+  if (dbPool) {
+    await dbPool.end().catch((e) => console.error(`Ошибка закрытия PostgreSQL pool: ${e.message}`));
+    dbPool = null;
+  }
+  try { io.close(); } catch { /* server может ещё не быть запущен */ }
+  clearTimeout(forceExit);
+  process.exit(exitCode);
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

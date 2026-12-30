@@ -20,7 +20,7 @@ function wait(ms) { return new Promise((r) => setTimeout(r, ms)); }
 function startServer() {
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-      env: { ...process.env, PORT: String(PORT), SAVE_FILE: SAVE, AUTH_FILE: AUTH, HOST_CONFIG_FILE: HOST_CONFIG },
+      env: { ...process.env, PORT: String(PORT), SAVE_FILE: SAVE, AUTH_FILE: AUTH, HOST_CONFIG_FILE: HOST_CONFIG, DATABASE_URL: '' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     proc.stdout.on('data', (d) => {

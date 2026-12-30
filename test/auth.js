@@ -15,6 +15,24 @@ function tempStore() {
   };
 }
 
+function fakeDb() {
+  const rows = new Map();
+  return {
+    rows,
+    async query(sql, params) {
+      if (sql.includes('CREATE TABLE')) return { rows: [] };
+      if (sql.includes('SELECT data FROM auth_state')) {
+        return { rows: rows.has(1) ? [{ data: rows.get(1) }] : [] };
+      }
+      if (sql.includes('INSERT INTO auth_state')) {
+        rows.set(1, JSON.parse(params[0]));
+        return { rows: [] };
+      }
+      throw new Error('Unexpected SQL: ' + sql);
+    },
+  };
+}
+
 (async () => {
   {
     const { dir, store } = tempStore();
@@ -72,7 +90,40 @@ function tempStore() {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
-  console.log('✓ Auth regression: registration race, Unicode logins, login length and session TTL passed');
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dnd-auth-db-test-'));
+    const db = fakeDb();
+    const store = new AuthStore({
+      accountsFile: path.join(dir, 'accounts.json'),
+      hostConfigFile: path.join(dir, 'host.json'),
+    });
+    assert.strictEqual(await store.init(db), true);
+    const { account } = await store.register('db-user', 'password123');
+    const token = store.createSession(account.id);
+    store.setHostLogin(account.login);
+    await store.flush();
+
+    const reloaded = new AuthStore({
+      accountsFile: path.join(dir, 'missing-accounts.json'),
+      hostConfigFile: path.join(dir, 'missing-host.json'),
+    });
+    await reloaded.init(db);
+    assert.strictEqual(reloaded.findByLogin('db-user').id, account.id, 'аккаунт читается из DB');
+    assert.strictEqual(reloaded.accountForToken(token).id, account.id, 'сессия читается из DB');
+    assert.strictEqual(reloaded.hostLogin, 'db-user', 'hostLogin читается из DB');
+
+    reloaded.removeSession(token);
+    await reloaded.flush();
+    const afterLogout = new AuthStore({
+      accountsFile: path.join(dir, 'after-logout-accounts.json'),
+      hostConfigFile: path.join(dir, 'after-logout-host.json'),
+    });
+    await afterLogout.init(db);
+    assert.strictEqual(afterLogout.accountForToken(token), null, 'logout сохраняется в DB');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  console.log('✓ Auth regression: registration race, Unicode logins, login length, session TTL and DB persistence passed');
 })().catch((e) => {
   console.error(e);
   process.exit(1);
