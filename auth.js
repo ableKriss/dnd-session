@@ -48,7 +48,8 @@ class AuthStore {
     this.hostConfig = this.loadHostConfig();
     this.registrationQueue = Promise.resolve();
     this.db = null;
-    this.writeQueue = Promise.resolve();
+    this.persistPromise = null;
+    this.persistDirty = false;
     this.writeError = null;
   }
 
@@ -121,29 +122,50 @@ class AuthStore {
 
   persist() {
     if (!this.db) return Promise.resolve();
-    const snapshot = JSON.stringify({
-      accounts: this.data.accounts,
-      sessions: this.data.sessions,
-      hostLogin: this.hostConfig.hostLogin,
-    });
+    this.persistDirty = true;
+    if (this.persistPromise) return this.persistPromise;
+
+    let result;
     const run = async () => {
-      await this.db.query(
-        `INSERT INTO auth_state (id, data, updated_at) VALUES (1, $1::jsonb, NOW())
-         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
-        [snapshot]
-      );
+      try {
+        // Изменения, поступившие во время запроса, объединяем со следующим снапшотом.
+        while (this.persistDirty) {
+          this.persistDirty = false;
+          const snapshot = JSON.stringify({
+            accounts: this.data.accounts,
+            sessions: this.data.sessions,
+            hostLogin: this.hostConfig.hostLogin,
+          });
+          await this.db.query(
+            `INSERT INTO auth_state (id, data, updated_at) VALUES (1, $1::jsonb, NOW())
+             ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+            [snapshot]
+          );
+        }
+      } catch (e) {
+        this.persistDirty = true;
+        this.writeError = e;
+        console.error(`Не удалось сохранить auth в PostgreSQL: ${e.message}`);
+        throw e;
+      } finally {
+        if (this.persistPromise === result) this.persistPromise = null;
+      }
     };
-    const result = this.writeQueue.then(run, run);
-    // Ошибка сохраняется для flush(), а обработанный chain не даёт unhandled rejection.
-    this.writeQueue = result.catch((e) => {
-      this.writeError = e;
-      console.error(`Не удалось сохранить auth в PostgreSQL: ${e.message}`);
-    });
+
+    // Запуск в microtask гарантирует, что result назначен до выхода из finally.
+    result = Promise.resolve().then(run);
+    this.persistPromise = result;
+    // saveData иногда вызывается без await — ошибка всё равно должна быть обработана.
+    result.catch(() => {});
     return result;
   }
 
   async flush() {
-    await this.writeQueue;
+    while (this.persistPromise) {
+      const pending = this.persistPromise;
+      await pending.catch(() => {});
+      if (this.persistPromise === pending) break;
+    }
     if (this.writeError) {
       const error = this.writeError;
       this.writeError = null;

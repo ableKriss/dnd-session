@@ -142,7 +142,21 @@ function statName(key) {
 
 /* ---------- Рендер ---------- */
 
+let renderFrame = null;
+
+function scheduleRender() {
+  if (renderFrame !== null) return;
+  renderFrame = requestAnimationFrame(() => {
+    renderFrame = null;
+    render();
+  });
+}
+
 function render() {
+  if (renderFrame !== null) {
+    cancelAnimationFrame(renderFrame);
+    renderFrame = null;
+  }
   if (!state) return;
   renderMe();
   renderPlayers();
@@ -2793,7 +2807,7 @@ socket.on('state', (s) => {
   // повторная перерисовка стирает анимации нового броска и зелёную рамку.
   if (s.dmId === myId) return;
   state = s;
-  render();
+  scheduleRender();
 });
 // ДМ получает полное состояние (реальные значения скрытых бросков).
 // Роль определяем по payload: при назначении ДМ старое состояние ещё не обновлено.
@@ -2801,7 +2815,7 @@ socket.on('state:full', (s) => {
   if (!myId) return;
   if (s.dmId === myId) {
     state = s;
-    render();
+    scheduleRender();
   }
 });
 

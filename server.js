@@ -270,6 +270,8 @@ function queueStateSave() {
     stateWriteError = e;
     console.error(`Не удалось сохранить сессию в PostgreSQL: ${e.message}`);
   });
+  // saveState вызывается из timer без await — обрабатываем rejection заранее.
+  result.catch(() => {});
   return result;
 }
 
@@ -321,6 +323,9 @@ async function initDb() {
   const pool = new Pool({
     connectionString: DATABASE_URL,
     connectionTimeoutMillis: Number(process.env.DB_CONNECT_TIMEOUT_MS) || 5000,
+    // Не даём медленному PostgreSQL блокировать очереди авторизации бесконечно.
+    query_timeout: Number(process.env.DB_QUERY_TIMEOUT_MS) || 10000,
+    idleTimeoutMillis: 30000,
     ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
   });
   pool.on('error', (e) => console.error(`Ошибка PostgreSQL pool: ${e.message}`));
@@ -553,9 +558,7 @@ function stateFor(playerId) {
 }
 
 function broadcast(exceptSocketId = null) {
-  const ids = [];
   for (const socket of io.sockets.sockets.values()) {
-    ids.push(socket.data.playerId || 'noname');
     if (!socketHasValidPlayer(socket)) {
       if (socket.data.accountId || socket.data.playerId || socket.data.sessionHash) {
         socket.emit('auth:required', { error: 'Сессия истекла или персонаж изменён, войдите снова' });
@@ -574,7 +577,6 @@ function broadcast(exceptSocketId = null) {
   const dmEmitter = exceptSocketId ? io.to('dm').except(exceptSocketId) : io.to('dm');
   playerEmitter.emit('state', stateFor(null));
   dmEmitter.emit('state:full', state);
-  console.log(`[broadcast] sockets: ${ids.join(', ')}`); // ВРЕМЕННАЯ ДИАГНОСТИКА
   saveState();
 }
 
@@ -618,7 +620,6 @@ function enqueueAuthOperation(task) {
 }
 
 io.on('connection', (socket) => {
-  console.log(`[sock] connect ${socket.id} ${new Date().toISOString()}`); // ВРЕМЕННАЯ ДИАГНОСТИКА
   const publicEvents = new Set(['auth:register', 'auth:login', 'auth:resume', 'auth:logout', 'player:join']);
   socket.use((packet, next) => {
     const event = packet[0];
@@ -1131,7 +1132,6 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
-    console.log(`[sock] disconnect ${socket.data.playerId || socket.id} ${new Date().toISOString()}`); // ВРЕМЕННАЯ ДИАГНОСТИКА
     if (socket.id === streamState.broadcasterSocketId) {
       stopStream();
     } else if (streamState.active && streamState.broadcasterSocketId) {

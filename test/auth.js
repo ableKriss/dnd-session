@@ -15,16 +15,20 @@ function tempStore() {
   };
 }
 
-function fakeDb() {
+function fakeDb(delayMs = 0) {
   const rows = new Map();
+  let writes = 0;
   return {
     rows,
+    get writes() { return writes; },
     async query(sql, params) {
       if (sql.includes('CREATE TABLE')) return { rows: [] };
       if (sql.includes('SELECT data FROM auth_state')) {
         return { rows: rows.has(1) ? [{ data: rows.get(1) }] : [] };
       }
       if (sql.includes('INSERT INTO auth_state')) {
+        writes += 1;
+        if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
         rows.set(1, JSON.parse(params[0]));
         return { rows: [] };
       }
@@ -99,9 +103,11 @@ function fakeDb() {
     });
     assert.strictEqual(await store.init(db), true);
     const { account } = await store.register('db-user', 'password123');
+    const writesBeforeSession = db.writes;
     const token = store.createSession(account.id);
     store.setHostLogin(account.login);
     await store.flush();
+    assert.strictEqual(db.writes - writesBeforeSession, 1, 'изменения сессии и хоста объединяются в одну запись');
 
     const reloaded = new AuthStore({
       accountsFile: path.join(dir, 'missing-accounts.json'),
@@ -120,6 +126,31 @@ function fakeDb() {
     });
     await afterLogout.init(db);
     assert.strictEqual(afterLogout.accountForToken(token), null, 'logout сохраняется в DB');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dnd-auth-db-delay-test-'));
+    const db = fakeDb(5);
+    const store = new AuthStore({
+      accountsFile: path.join(dir, 'accounts.json'),
+      hostConfigFile: path.join(dir, 'host.json'),
+    });
+    await store.init(db);
+    const { account } = await store.register('delayed-user', 'password123');
+    const token = store.createSession(account.id);
+    // Даем первому запросу начать выполняться, затем меняем данные во время него.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    store.setHostLogin(account.login);
+    await store.flush();
+
+    const reloaded = new AuthStore({
+      accountsFile: path.join(dir, 'missing-accounts.json'),
+      hostConfigFile: path.join(dir, 'missing-host.json'),
+    });
+    await reloaded.init(db);
+    assert(reloaded.accountForToken(token), 'flush ждёт запись, начатую до нового изменения');
+    assert.strictEqual(reloaded.hostLogin, account.login, 'изменение во время записи сохраняется');
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
